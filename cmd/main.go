@@ -25,7 +25,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 
+	"github.com/urzeye/lazyssh/internal/adapters/cli"
 	"github.com/urzeye/lazyssh/internal/adapters/data/ssh_config_file"
 	"github.com/urzeye/lazyssh/internal/adapters/ui"
 	"github.com/urzeye/lazyssh/internal/core/ports"
@@ -39,8 +41,16 @@ var (
 )
 
 func newRootCommand() *cobra.Command {
-	var sshConfigFile, managedSSHConfigFile, filter, connect string
-	var managedMode, sshConfigReadOnly, exitAfterSession bool
+	return newRootCommandWithRunners(nil, nil)
+}
+
+func newRootCommandWithRunners(
+	runTUI func(log *zap.SugaredLogger, svc ports.ServerService, options ui.Options) error,
+	runConnect func(svc ports.ServerService, alias string) error,
+) *cobra.Command {
+	globalOpts := &cli.GlobalOptions{}
+	var filter, connect string
+	var exitAfterSession bool
 	const (
 		sshConfigHelp        = "path to ssh config file (default: ~/.ssh/config)"
 		managedModeHelp      = "read from the root ssh config but write changes to a managed ssh config file"
@@ -48,6 +58,7 @@ func newRootCommand() *cobra.Command {
 			"(default: ~/.ssh/config.local when managed mode is enabled)"
 		sshConfigReadOnlyHelp = "read hosts from the ssh config without writing changes back " +
 			"(can also be set with LAZYSSH_SSH_CONFIG_READONLY=1)"
+		jsonHelp = "output structured single-line JSON (subcommands only)"
 	)
 
 	rootCmd := &cobra.Command{
@@ -56,6 +67,9 @@ func newRootCommand() *cobra.Command {
 		Version: formatVersion(version, gitCommit),
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if globalOpts.JSON {
+				return fmt.Errorf("--json is only supported on subcommands")
+			}
 			if len(args) > 0 {
 				if cmd.Flags().Changed("filter") {
 					return fmt.Errorf("use either [filter] or --filter")
@@ -71,69 +85,136 @@ func newRootCommand() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := os.UserHomeDir()
+			log, serverService, _, closeFn, err := buildService(*globalOpts, false)
 			if err != nil {
 				return err
 			}
-			log, err := logger.New("LAZYSSH")
-			if err != nil {
-				return err
-			}
-			defer func() { _ = log.Sync() }()
+			defer closeFn()
 
-			configPath := sshConfigFile
-			if configPath == "" {
-				configPath = filepath.Join(home, ".ssh", "config")
-			}
-			configPath, err = absoluteConfigPath(configPath, home)
-			if err != nil {
-				return err
-			}
-
-			managedConfigPath := managedSSHConfigFile
-			useManagedMode := managedMode || managedConfigPath != ""
-			if useManagedMode && managedConfigPath == "" {
-				managedConfigPath = filepath.Join(home, ".ssh", "config.local")
-			}
-			if managedConfigPath != "" {
-				managedConfigPath, err = absoluteConfigPath(managedConfigPath, home)
-				if err != nil {
-					return err
-				}
-			}
-
-			metaDataFile := filepath.Join(home, ".lazyssh", "metadata.json")
-			var serverRepo ports.ServerRepository
-			if sshConfigReadOnly {
-				serverRepo = ssh_config_file.NewReadOnlyRepository(log, configPath, metaDataFile)
-			} else {
-				serverRepo = ssh_config_file.NewRepositoryWithWritePath(log, configPath, managedConfigPath, metaDataFile)
-			}
-
-			serverService := services.NewServerService(log, serverRepo)
 			if connect != "" {
+				if runConnect != nil {
+					return runConnect(serverService, connect)
+				}
 				return connectAlias(serverService, connect)
 			}
 			options := ui.Options{InitialFilter: filter, ExitAfterSession: exitAfterSession}
+			if runTUI != nil {
+				return runTUI(log, serverService, options)
+			}
 			tui := ui.NewTUI(log, serverService, version, gitCommit, options)
 			return tui.Run()
 		},
 	}
-	rootCmd.Flags().StringVar(&sshConfigFile, "sshconfig", "", sshConfigHelp)
-	rootCmd.Flags().BoolVar(&managedMode, "managed-mode", false, managedModeHelp)
-	rootCmd.Flags().StringVar(&managedSSHConfigFile, "managed-sshconfig", "", managedSSHConfigHelp)
-	rootCmd.Flags().BoolVar(
-		&sshConfigReadOnly,
+
+	rootCmd.CompletionOptions.HiddenDefaultCmd = true
+	rootCmd.SilenceUsage = true
+	rootCmd.SilenceErrors = true
+
+	rootCmd.PersistentFlags().StringVar(&globalOpts.SSHConfig, "sshconfig", "", sshConfigHelp)
+	rootCmd.PersistentFlags().BoolVar(&globalOpts.ManagedMode, "managed-mode", false, managedModeHelp)
+	rootCmd.PersistentFlags().StringVar(&globalOpts.ManagedSSHConfig, "managed-sshconfig", "", managedSSHConfigHelp)
+	rootCmd.PersistentFlags().BoolVar(
+		&globalOpts.SSHConfigReadOnly,
 		"ssh-config-readonly",
 		envBool("LAZYSSH_SSH_CONFIG_READONLY"),
 		sshConfigReadOnlyHelp,
 	)
-	rootCmd.SilenceUsage = true
-	rootCmd.SilenceErrors = true
+	rootCmd.PersistentFlags().BoolVar(&globalOpts.JSON, "json", false, jsonHelp)
+
 	rootCmd.Flags().StringVarP(&filter, "filter", "f", "", "initial host filter")
 	rootCmd.Flags().StringVarP(&connect, "connect", "c", "", "connect to an exact alias without opening the TUI")
 	rootCmd.Flags().BoolVar(&exitAfterSession, "exit-after-session", false, "exit after the selected SSH session finishes")
+
+	cli.RegisterSubcommands(rootCmd, globalOpts, newCLIRuntimeFactory())
 	return rootCmd
+}
+
+func newCLIRuntimeFactory() cli.RuntimeFactory {
+	return func(cmd *cobra.Command, opts cli.GlobalOptions) (*cli.Runtime, error) {
+		_, serverService, validateAddTarget, closeFn, err := buildService(opts, true)
+		if err != nil {
+			return nil, err
+		}
+		return &cli.Runtime{
+			Service:           serverService,
+			ValidateAddTarget: validateAddTarget,
+			ConfigFile:        serverService.GetConfigFile(),
+			Out:               cmd.OutOrStdout(),
+			Err:               cmd.ErrOrStderr(),
+			In:                cmd.InOrStdin(),
+			Close:             closeFn,
+		}, nil
+	}
+}
+
+func buildService(
+	opts cli.GlobalOptions,
+	allowNopLogger bool,
+) (
+	log *zap.SugaredLogger,
+	service ports.ServerService,
+	validateAddTarget func() error,
+	closeFn func(),
+	err error,
+) {
+	home, homeErr := os.UserHomeDir()
+
+	configPath, err := resolveConfigPath(opts.SSHConfig, filepath.Join(".ssh", "config"), home, homeErr)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+
+	managedConfigPath := ""
+	useManagedMode := opts.ManagedMode || opts.ManagedSSHConfig != ""
+	if useManagedMode {
+		defaultManagedRel := filepath.Join(".ssh", "config.local")
+		managedConfigPath, err = resolveConfigPath(opts.ManagedSSHConfig, defaultManagedRel, home, homeErr)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+
+	log, err = logger.New("LAZYSSH")
+	if err != nil {
+		if !allowNopLogger {
+			return nil, nil, nil, nil, err
+		}
+		log = zap.NewNop().Sugar()
+	}
+	closeFn = func() { _ = log.Sync() }
+
+	metaDataFile := ""
+	if homeErr == nil && home != "" {
+		metaDataFile = filepath.Join(home, ".lazyssh", "metadata.json")
+	}
+
+	var serverRepo ports.ServerRepository
+	if opts.SSHConfigReadOnly {
+		serverRepo = ssh_config_file.NewReadOnlyRepository(log, configPath, metaDataFile)
+	} else {
+		serverRepo = ssh_config_file.NewRepositoryWithWritePath(log, configPath, managedConfigPath, metaDataFile)
+	}
+
+	if validator, ok := serverRepo.(interface{ ValidateAddTarget() error }); ok {
+		validateAddTarget = validator.ValidateAddTarget
+	}
+
+	return log, services.NewServerService(log, serverRepo), validateAddTarget, closeFn, nil
+}
+
+func resolveConfigPath(rawPath, defaultRel, home string, homeErr error) (string, error) {
+	if rawPath == "" {
+		if homeErr != nil {
+			return "", homeErr
+		}
+		return absoluteConfigPath(filepath.Join(home, defaultRel), home)
+	}
+	if rawPath == "~" || strings.HasPrefix(rawPath, "~/") || strings.HasPrefix(rawPath, `~\`) {
+		if homeErr != nil {
+			return "", homeErr
+		}
+	}
+	return absoluteConfigPath(rawPath, home)
 }
 
 func main() {
@@ -148,6 +229,13 @@ func run() int {
 }
 
 func handleCommandError(err error, stderr io.Writer) int {
+	var exitCodeErr *cli.ExitCodeError
+	if errors.As(err, &exitCodeErr) {
+		if exitCodeErr.Code > 0 {
+			return exitCodeErr.Code
+		}
+		return 1
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if code := exitErr.ExitCode(); code > 0 {

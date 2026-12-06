@@ -15,36 +15,15 @@
 package ui
 
 import (
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/urzeye/lazyssh/internal/core/domain"
+	"github.com/urzeye/lazyssh/internal/core/sshutil"
 )
 
 func uniqueAlias(base string, servers []domain.Server) string {
-	base = strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r) {
-			return r
-		}
-		return '_'
-	}, base)
-	if base == "" {
-		base = "server"
-	}
-	used := make(map[string]bool)
-	for _, server := range servers {
-		used[server.Alias] = true
-		for _, alias := range server.Aliases {
-			used[alias] = true
-		}
-	}
-	alias := base
-	for n := 2; used[alias]; n++ {
-		alias = fmt.Sprintf("%s_%d", base, n)
-	}
-	return alias
+	return sshutil.UniqueAlias(base, servers)
 }
 
 func cloneServer(source domain.Server, servers []domain.Server) domain.Server {

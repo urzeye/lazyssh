@@ -235,7 +235,11 @@ func removeNodesByKey(nodes []ssh_config.Node, key string) []ssh_config.Node {
 // updateHostNodes updates the nodes of an existing host with new server details.
 func (r *Repository) updateHostNodes(host *ssh_config.Host, newServer domain.Server) {
 	for _, spec := range sshSingleOptions {
-		r.setHostOptionGroup(host, spec, spec.read(&newServer))
+		value := spec.read(&newServer)
+		if spec.quotedToken && value != "" {
+			value = quoteSSHConfigValue(value)
+		}
+		r.setHostOptionGroup(host, spec, value)
 	}
 
 	// Replace multi-value entries entirely to reflect the new state
@@ -323,7 +327,7 @@ func (r *Repository) convertCLIForwardToConfigFormat(forward string) string {
 	if len(fields) == 2 {
 		hasQuote := strings.ContainsAny(trimmed, `"'`)
 		if hasQuote || (isConfigForwardSource(fields[0]) && isConfigForwardTarget(fields[1])) {
-			return quoteSSHConfigValue(fields[0]) + " " + quoteSSHConfigValue(fields[1])
+			return quoteForwardConfigToken(fields[0]) + " " + quoteForwardConfigToken(fields[1])
 		}
 	}
 
@@ -335,14 +339,14 @@ func (r *Repository) convertCLIForwardToConfigFormat(forward string) string {
 	case 3:
 		if isAllDigits(parts[2]) {
 			// port:host:hostport or /local.sock:host:hostport
-			return quoteSSHConfigValue(parts[0]) + " " + quoteSSHConfigValue(parts[1]+":"+parts[2])
+			return quoteForwardConfigToken(parts[0]) + " " + quoteSSHConfigValue(parts[1]+":"+parts[2])
 		}
 		// bind:port:/remote.sock
-		return quoteSSHConfigValue(parts[0]+":"+parts[1]) + " " + quoteSSHConfigValue(parts[2])
+		return quoteSSHConfigValue(parts[0]+":"+parts[1]) + " " + quoteForwardConfigToken(parts[2])
 	case 2:
 		// Unix domain socket pair or port:/remote.sock (OpenSSH identifies sockets by '/').
 		if strings.Contains(parts[0], "/") || strings.Contains(parts[1], "/") {
-			return quoteSSHConfigValue(parts[0]) + " " + quoteSSHConfigValue(parts[1])
+			return quoteForwardConfigToken(parts[0]) + " " + quoteForwardConfigToken(parts[1])
 		}
 		// Single-argument RemoteForward SOCKS (e.g. 127.0.0.1:1080, [::1]:1080, *:1080) or partial input.
 		return trimmed
@@ -387,8 +391,13 @@ func splitColonOutsideBrackets(s string) []string {
 	return parts
 }
 
+func quoteForwardConfigToken(value string) string {
+	unquoted := bracketSocketEndpointIfNeeded(unquoteSSHConfigValue(strings.TrimSpace(value)))
+	return quoteSSHConfigValue(unquoted)
+}
+
 func quoteSSHConfigValue(value string) string {
-	value = unquote(strings.TrimSpace(value))
+	value = unquoteSSHConfigValue(strings.TrimSpace(value))
 	if value == "" {
 		return ""
 	}
@@ -434,7 +443,7 @@ func isAllDigits(s string) bool {
 
 func isConfigForwardSource(s string) bool {
 	if strings.Contains(s, "/") {
-		return !strings.Contains(s, ":")
+		return !strings.Contains(s, ":") || (strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"))
 	}
 	parts := splitColonOutsideBrackets(s)
 	return (len(parts) == 1 || len(parts) == 2) && isAllDigits(parts[len(parts)-1])
@@ -442,7 +451,7 @@ func isConfigForwardSource(s string) bool {
 
 func isConfigForwardTarget(s string) bool {
 	if strings.Contains(s, "/") {
-		return !strings.Contains(s, ":")
+		return !strings.Contains(s, ":") || (strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"))
 	}
 	parts := splitColonOutsideBrackets(s)
 	return len(parts) == 2 && parts[0] != "" && isAllDigits(parts[1])

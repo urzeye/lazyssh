@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./docs/logo.svg" alt="lazyssh logo" width="108" />
   <h1>lazyssh</h1>
-  <p><strong>A keyboard-driven OpenSSH terminal UI for multi-file configs, dotfiles, and daily tunnels.</strong></p>
+  <p><strong>A keyboard-driven OpenSSH terminal UI &amp; headless CLI for multi-file configs, dotfiles, and daily tunnels.</strong></p>
   <p>
     English · <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -17,6 +17,7 @@
     <a href="#interface">Interface</a> ·
     <a href="#installation">Install</a> ·
     <a href="#cli-usage">CLI</a> ·
+    <a href="#headless-cli-scripting--ai-agents">Headless CLI</a> ·
     <a href="#managed-mode-dotfiles-workflow">Managed Mode</a> ·
     <a href="#keyboard-shortcuts">Shortcuts</a> ·
     <a href="#security">Security</a>
@@ -59,6 +60,7 @@
   - `g` resolves the effective target via `ssh -G -F <config>` and measures TCP latency.
   - **Active Sessions** auto-refreshes every 10s with low overhead (`kern.procargs2` on macOS, `/proc` on Linux, `Toolhelp32` fast-path on Windows).
   - `T` toggles between calibrated **Dark** and **Light** themes, persisted automatically.
+- **Headless CLI for scripts & AI agents**: Non-interactive subcommands (`list`, `show`, `ping`, `sessions`, `import`, `add`, `edit`, `remove`, `tag`, `pin`) with compact `--json` output and `--dry-run` preflight checks, inheriting every read-only, managed-mode, split-host, `Match`-boundary, and backup guard.
 
 ---
 
@@ -136,8 +138,13 @@ lazyssh
 lazyssh prod
 lazyssh --filter dev
 
+# Disambiguate when a filter matches a subcommand name (e.g. list, ping)
+lazyssh -f list
+lazyssh -- list
+
 # Connect directly to an exact alias (bypasses TUI, preserves SSH exit code)
 lazyssh -c api-prod-01
+lazyssh -c list
 
 # Exit automatically after the SSH or SFTP session finishes
 lazyssh --exit-after-session
@@ -148,20 +155,103 @@ lazyssh --sshconfig ~/.ssh/work_config -c bastion-eu
 # Read-only mode (disables config and tag edits)
 lazyssh --ssh-config-readonly
 LAZYSSH_SSH_CONFIG_READONLY=1 lazyssh
+
+# Non-interactive JSON query (see Headless CLI below)
+lazyssh list prod --json
 ```
 
 ### Flags
 
-| Flag | Env / Default | Description |
-|---|---|---|
-| `[filter]` / `-f, --filter` | `""` | Start with an initial fuzzy filter and focus the filtered list (mutually exclusive with `--connect`) |
-| `-c, --connect` | `""` | Connect directly to an exact host alias (including secondary aliases) without opening the TUI |
-| `--exit-after-session` | `false` | Exit after the selected SSH or SFTP session finishes |
-| `--sshconfig` | `~/.ssh/config` | Root SSH config file read by lazyssh and passed to `ssh`/`sftp`/`scp` via `-F` |
-| `--managed-mode` | `false` | Read from root config, write mutations only to the managed config file |
-| `--managed-sshconfig` | `~/.ssh/config.local` | Writable managed config path (setting this implicitly enables managed mode) |
-| `--ssh-config-readonly` | `LAZYSSH_SSH_CONFIG_READONLY` | Disable config and tag mutations while keeping connect, SFTP, SCP, forwarding, ping, and pinning |
-| `-v, --version` | — | Print version and commit hash |
+Global persistent flags (`--sshconfig`, `--managed-mode`, `--managed-sshconfig`, `--ssh-config-readonly`, `--json`) apply to all subcommands and may appear before or after the subcommand name.
+
+| Flag | Scope | Env / Default | Description |
+|---|---|---|---|
+| `[filter]` / `-f, --filter` | Root | `""` | Start TUI with an initial fuzzy filter (mutually exclusive with `--connect`; use `-f <word>` or `-- <word>` if the filter matches a subcommand name) |
+| `-c, --connect` | Root | `""` | Connect directly to an exact host alias (including secondary aliases) without opening the TUI |
+| `--exit-after-session` | Root | `false` | Exit after the selected SSH or SFTP session finishes |
+| `--sshconfig` | Persistent | `~/.ssh/config` | Root SSH config file read by lazyssh and passed to `ssh`/`sftp`/`scp` via `-F` |
+| `--managed-mode` | Persistent | `false` | Read from root config, write mutations only to the managed config file |
+| `--managed-sshconfig` | Persistent | `~/.ssh/config.local` | Writable managed config path (setting this implicitly enables managed mode) |
+| `--ssh-config-readonly` | Persistent | `LAZYSSH_SSH_CONFIG_READONLY` | Disable config and tag mutations while keeping read-only queries, connect, SFTP, SCP, forwarding, ping, and pinning |
+| `--json` | Persistent *(subcommands only)* | `false` | Emit compact single-line JSON to stdout (rejected on TUI / `-c` invocations) |
+| `-v, --version` | Root | — | Print version and commit hash |
+
+---
+
+## Headless CLI (Scripting & AI Agents)
+
+`lazyssh` ships 10 non-interactive subcommands with canonical single names (no short aliases like `ls` or `rm`) for shell scripts and AI coding agents (Claude Code, Codex, Cursor, Antigravity, etc.).
+
+### Compatibility with `lazyssh [filter]`
+
+- Existing TUI workflows stay unchanged: `lazyssh prod` still opens the TUI filtered by `prod`.
+- If a filter term happens to match a subcommand name (`list`, `show`, `ping`, `sessions`, `import`, `add`, `edit`, `remove`, `tag`, `pin`), pass `lazyssh -f list` or `lazyssh -- list`.
+- Direct connection to a host named after a subcommand still works with `lazyssh -c list`.
+
+### Subcommands
+
+#### Read-Only Discovery
+
+| Subcommand | Flags & Behavior |
+|---|---|
+| `list [query]` | Optional fuzzy `[query]`; `--tag <t>` (repeatable or comma-separated, case-insensitive AND), `--writable-only`, `--pinned`. |
+| `show <alias>` | Exact alias lookup (primary or secondary). Shows inherited `effective` view by default; pass `--declared` for host-local directives only. |
+| `ping <alias>` | Resolves target via `ssh -G -F <config>` and measures TCP reachability. Exits `0` if reachable, `1` if unreachable or on error; with `--json`, unreachable existing hosts still output valid JSON (`"reachable":false`) to stdout. |
+| `sessions` | Lists active local SSH client sessions; filter with `--alias <alias>`. |
+
+#### Safe Mutations
+
+All config-writing subcommands inherit `--ssh-config-readonly` / `LAZYSSH_SSH_CONFIG_READONLY`, `--managed-mode` Include guards, split-host protection, `Match` boundary preservation, wildcard-preceding placement, atomic `0600` symlink-safe writes, and isolated `~/.lazyssh/backups/`.
+
+| Subcommand | Flags & Behavior |
+|---|---|
+| `import [command]` | Parses a single quoted SSH command / `ssh://` URI or reads from `--stdin` / `-` (pure local parsing, never executes shell); `--alias <name>`, `--tag <t>` (repeatable or comma-separated), `--dry-run`. |
+| `add <alias>` | `--host`, `--user`, `--port`, `--identity` (repeatable), `--proxy-jump`, `--proxy-command`, `--local-forward` / `--remote-forward` / `--dynamic-forward` (repeatable), `--tag` (repeatable or comma-separated), `-o, --option Key=Value` (repeatable, covers all supported OpenSSH directives), `--dry-run`. |
+| `edit <alias>` | Patches host-local directives only (never bakes `Host *` defaults; requires the primary alias for multi-alias blocks). Supports `--rename <new>`, the named connection/forward flags from `add`, `-o, --option Key=Value`, `--unset <Key>` (repeatable), and `--dry-run`. |
+| `remove <alias>` | Deletes a writable host block (requires the primary alias; pass `--yes` to confirm multi-alias blocks), `--dry-run`. |
+| `tag <alias>` | Lists tags when called without write flags; mutates with `--add` / `--remove` (repeatable or comma-separated) or `--set` / `--clear` (mutually exclusive with `--add`/`--remove`). Writes only to `~/.lazyssh/metadata.json`. |
+| `pin <alias>` | Pins a host (or removes the pin with `--unpin`). Writes only to `~/.lazyssh/metadata.json`; remains allowed in read-only mode. |
+
+### Examples
+
+```bash
+# 1. Read-only discovery with compact JSON
+lazyssh list prod --tag production --pinned --json
+lazyssh show api-prod-01 --json
+lazyssh show api-prod-01 --declared --json
+lazyssh ping api-prod-01 --json
+lazyssh sessions --alias api-prod-01 --json
+
+# 2. Dry-run before importing into a managed dotfiles setup
+echo 'ssh -i ~/.ssh/id_ed25519 -p 2222 deploy@10.0.1.20' | \
+  lazyssh --managed-mode import --stdin --alias staging-api --tag staging --dry-run --json
+
+# 3. Apply the import after verifying the dry-run output
+echo 'ssh -i ~/.ssh/id_ed25519 -p 2222 deploy@10.0.1.20' | \
+  lazyssh --managed-mode import --stdin --alias staging-api --tag staging --json
+
+# 4. Add a host, then preview patching it (-o for any OpenSSH directive, --unset to remove one)
+lazyssh --managed-mode add worker-01 \
+  --host 10.0.1.30 --user ubuntu --proxy-jump bastion \
+  -o ServerAliveInterval=60 --tag worker --json
+
+lazyssh --managed-mode edit worker-01 \
+  --port 2222 --unset ProxyJump --dry-run --json
+
+# 5. Update metadata without touching SSH config files (pin also works without --managed-mode)
+lazyssh --managed-mode tag worker-01 --add eu,batch --json
+lazyssh pin worker-01 --json
+
+# 6. Connect or run commands natively via OpenSSH
+ssh -F ~/.ssh/config -- worker-01
+```
+
+### Streams, Exit Codes & Security Boundary
+
+- **Clean stream separation**: `--json` writes one compact JSON line to `stdout` (empty arrays serialize as `[]`, zero timestamps are omitted) and keeps `stderr` empty on success. On errors, `stdout` stays strictly empty and errors go to `stderr` (except `ping` on an existing unreachable host, which outputs valid JSON with `"reachable":false` to `stdout`, keeps `stderr` empty, and exits `1`). Plain-text mode emits clean tables or `Key: Value` output without ANSI colors or emoji.
+- **Read-only sandboxes**: If `$HOME` is not writable, headless subcommands gracefully fall back to a no-op logger so read-only queries still succeed cleanly.
+- **No credential storage or command wrapping**: `lazyssh` strictly manages OpenSSH config files and host inventory. It never stores credentials and never wraps remote command execution—use native `ssh -F <config> -- <alias>` or `scp` directly once you have the alias.
+- **Ready-to-use Agent Skill**: Copy [docs/agent-skill.md](docs/agent-skill.md) as `SKILL.md` (for example `~/.agents/skills/lazyssh/SKILL.md` or `~/.claude/skills/lazyssh/SKILL.md`) to teach local coding agents this workflow out of the box.
 
 ---
 
@@ -198,7 +288,7 @@ lazyssh \
 
 ## Import, SCP & SFTP Notes
 
-- **Paste SSH command (`v`)**: Pure local lexical parsing—never executes shell commands or expansions. Supports common flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-S`, `-M`, `-g`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs, while rejecting unsupported flags (`-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands escape literal `%` automatically; `-o RemoteCommand=...` preserves OpenSSH tokens.
+- **Paste / import SSH command (`v` / `lazyssh import`)**: Pure local lexical parsing—never executes shell commands or expansions. Supports common flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-S`, `-M`, `-g`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs, while rejecting unsupported flags (`-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands escape literal `%` automatically; `-o RemoteCommand=...` preserves OpenSSH tokens.
 - **SCP command helper (`P`)**: Generates a copy-ready `scp -F <config> [-r] -- <src> <dst>` command without launching a transfer. Optional `Legacy SCP (-O)` escapes remote whitespace and shell metacharacters while keeping leading `~`/`~/` expandable on the server. Local `~` expands locally (preserving trailing slashes); on Windows, the preview notes PowerShell quoting when `$` or `` ` `` appears.
 - **System SFTP (`F`)**: Runs `sftp -F <config> -- <alias>` and returns to lazyssh on exit. Both `P` and `F` work in read-only mode.
 

@@ -17,6 +17,7 @@ package ssh_config_file
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/kevinburke/ssh_config"
 	"github.com/urzeye/lazyssh/internal/core/domain"
@@ -128,9 +129,35 @@ func (r *Repository) GetHostConfig(server domain.Server) (domain.Server, error) 
 	return r.mergeMetadata([]domain.Server{declared}, metadata)[0], nil
 }
 
+// ValidateAddTarget verifies that adding a server to the configured write target
+// is permitted (respecting read-only mode and managed-mode Include guards)
+// without modifying any files on disk.
+func (r *Repository) ValidateAddTarget() error {
+	if err := r.ensureWritable("add servers"); err != nil {
+		return err
+	}
+	if err := r.ensureMetadataConfigured(); err != nil {
+		return err
+	}
+
+	_, writeTargetIncluded, err := r.loadAllServersWithState()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+
+	if !sameConfigFile(r.readConfigPath, r.writeConfigPath) && !writeTargetIncluded {
+		return r.managedConfigNotIncludedError()
+	}
+
+	return nil
+}
+
 // AddServer adds a new server to the SSH config.
 func (r *Repository) AddServer(server domain.Server) error {
 	if err := r.ensureWritable("add servers"); err != nil {
+		return err
+	}
+	if err := r.ensureMetadataConfigured(); err != nil {
 		return err
 	}
 
@@ -140,13 +167,7 @@ func (r *Repository) AddServer(server domain.Server) error {
 	}
 
 	if !sameConfigFile(r.readConfigPath, r.writeConfigPath) && !writeTargetIncluded {
-		return fmt.Errorf(
-			"managed SSH config %s is not included by %s; add `Include %s` to %s before adding servers",
-			r.writeConfigPath,
-			r.readConfigPath,
-			normalizeIdentityFilePath(r.writeConfigPath),
-			r.readConfigPath,
-		)
+		return r.managedConfigNotIncludedError()
 	}
 
 	if existing, found := findServerByAliasInSlice(servers, server.Alias, nil); found {
@@ -174,6 +195,9 @@ func (r *Repository) AddServer(server domain.Server) error {
 // UpdateServer updates an existing server in the SSH config.
 func (r *Repository) UpdateServer(server domain.Server, newServer domain.Server) error {
 	if err := r.ensureWritable("edit servers"); err != nil {
+		return err
+	}
+	if err := r.ensureMetadataConfigured(); err != nil {
 		return err
 	}
 
@@ -256,6 +280,9 @@ func (r *Repository) DeleteServer(server domain.Server) error {
 	if err := r.ensureWritable("delete servers"); err != nil {
 		return err
 	}
+	if err := r.ensureMetadataConfigured(); err != nil {
+		return err
+	}
 
 	if server.Readonly {
 		return r.readOnlyServerError(server, "deleted")
@@ -290,12 +317,18 @@ func (r *Repository) DeleteServer(server domain.Server) error {
 
 // SetPinned sets or unsets the pinned status of a server.
 func (r *Repository) SetPinned(alias string, pinned bool) error {
+	if err := r.ensureMetadataConfigured(); err != nil {
+		return err
+	}
 	return r.metadataManager.setPinned(alias, pinned)
 }
 
 // UpdateTags writes only metadata and respects the configured edit restrictions.
 func (r *Repository) UpdateTags(server domain.Server, tags []string) error {
 	if err := r.ensureWritable("edit tags"); err != nil {
+		return err
+	}
+	if err := r.ensureMetadataConfigured(); err != nil {
 		return err
 	}
 	if server.Readonly {
@@ -327,6 +360,23 @@ func (r *Repository) GetConfigFile() string {
 // IsReadOnly reports whether SSH config mutations are disabled.
 func (r *Repository) IsReadOnly() bool {
 	return r.readOnly
+}
+
+func (r *Repository) managedConfigNotIncludedError() error {
+	return fmt.Errorf(
+		"managed SSH config %s is not included by %s; add `Include %s` to %s before adding servers",
+		r.writeConfigPath,
+		r.readConfigPath,
+		normalizeIdentityFilePath(r.writeConfigPath),
+		r.readConfigPath,
+	)
+}
+
+func (r *Repository) ensureMetadataConfigured() error {
+	if r.metadataManager == nil || strings.TrimSpace(r.metadataManager.filePath) == "" {
+		return fmt.Errorf("cannot determine home directory for lazyssh metadata storage")
+	}
+	return nil
 }
 
 func (r *Repository) ensureWritable(action string) error {

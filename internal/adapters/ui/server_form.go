@@ -23,6 +23,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/urzeye/lazyssh/internal/core/domain"
+	"github.com/urzeye/lazyssh/internal/core/sshutil"
 )
 
 type ServerFormMode int
@@ -1685,73 +1686,11 @@ func (sf *ServerForm) hasUnsavedChanges() bool {
 }
 
 func formatSetEnvList(items []string) string {
-	if len(items) == 0 {
-		return ""
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if item == "" {
-			continue
-		}
-		if strings.ContainsAny(item, " \t\"'\\") {
-			escaped := strings.ReplaceAll(item, `\`, `\\`)
-			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-			out = append(out, `"`+escaped+`"`)
-		} else {
-			out = append(out, item)
-		}
-	}
-	return strings.Join(out, " ")
+	return sshutil.FormatSetEnvList(items)
 }
 
 func parseSetEnvList(input string) []string {
-	var result []string
-	var cur strings.Builder
-	inToken := false
-	var quote byte
-
-	for i := 0; i < len(input); i++ {
-		ch := input[i]
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
-				continue
-			}
-			if quote == '"' && ch == '\\' && i+1 < len(input) && (input[i+1] == '"' || input[i+1] == '\\') {
-				i++
-				cur.WriteByte(input[i])
-				continue
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-		switch ch {
-		case ' ', '\t':
-			if inToken {
-				result = append(result, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		case '"', '\'':
-			quote = ch
-			inToken = true
-		case '\\':
-			if i+1 < len(input) && strings.ContainsRune(" \t\"'\\", rune(input[i+1])) {
-				i++
-				cur.WriteByte(input[i])
-			} else {
-				cur.WriteByte(ch)
-			}
-			inToken = true
-		default:
-			cur.WriteByte(ch)
-			inToken = true
-		}
-	}
-	if inToken {
-		result = append(result, cur.String())
-	}
-	return result
+	return sshutil.ParseSetEnvList(input)
 }
 
 func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
