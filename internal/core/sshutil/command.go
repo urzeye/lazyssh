@@ -170,7 +170,7 @@ func addAuthOptions(parts *[]string, s domain.Server) {
 		*parts = append(*parts, "-o", fmt.Sprintf("IdentitiesOnly=%s", s.IdentitiesOnly))
 	}
 	if s.AddKeysToAgent != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("AddKeysToAgent=%s", s.AddKeysToAgent))
+		addQuotedOption(parts, "AddKeysToAgent", s.AddKeysToAgent)
 	}
 	if s.IdentityAgent != "" {
 		addQuotedPathOption(parts, "IdentityAgent", s.IdentityAgent)

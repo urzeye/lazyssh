@@ -419,3 +419,101 @@ func TestParseAndBuildSSHCommandRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\ncmd=%s\ngot=%+v", cmd, parsed)
 	}
 }
+
+func TestValidateServerEnumeratedAndCompositeOptions(t *testing.T) {
+	base := domain.Server{Alias: "enum-test", Host: "example.com"}
+
+	// All 15 pure yes/no boolean directives accept case-insensitive yes/no and reject true/invalid.
+	boolDirectives := []string{
+		"ClearAllForwardings", "ExitOnForwardFailure", "CanonicalizeFallbackLocal",
+		"IdentitiesOnly", "PasswordAuthentication", "KbdInteractiveAuthentication",
+		"ForwardX11", "ForwardX11Trusted", "Compression", "TCPKeepAlive",
+		"BatchMode", "CheckHostIP", "HashKnownHosts", "VisualHostKey", "PermitLocalCommand",
+	}
+	for _, key := range boolDirectives {
+		for _, okVal := range []string{"yes", "no", "YES", "No"} {
+			s := base
+			if err := SetSSHOption(&s, key, okVal); err != nil {
+				t.Fatalf("SetSSHOption(%s=%s) error = %v", key, okVal, err)
+			}
+			if err := ValidateServer(s); err != nil {
+				t.Fatalf("ValidateServer rejected valid %s=%s: %v", key, okVal, err)
+			}
+		}
+		for _, badVal := range []string{"true", "false", "1", "definitely-invalid"} {
+			s := base
+			if err := SetSSHOption(&s, key, badVal); err != nil {
+				t.Fatalf("SetSSHOption(%s=%s) error = %v", key, badVal, err)
+			}
+			if err := ValidateServer(s); err == nil {
+				t.Fatalf("ValidateServer accepted invalid boolean %s=%s", key, badVal)
+			}
+		}
+	}
+
+	// Specific enumerated directives accept all valid OpenSSH values (case-insensitively) and reject invalid ones.
+	enumCases := []struct {
+		key     string
+		valid   []string
+		invalid []string
+	}{
+		{"PubkeyAuthentication", []string{"yes", "no", "unbound", "host-bound", "UNBOUND"}, []string{"true", "ask", "invalid"}},
+		{"StrictHostKeyChecking", []string{"yes", "no", "ask", "accept-new", "off", "ACCEPT-NEW"}, []string{"true", "always", "invalid"}},
+		{"AddressFamily", []string{"any", "inet", "inet6", "INET6"}, []string{"ipv4", "ipv6"}},
+		{"RequestTTY", []string{"yes", "no", "force", "auto", "FORCE"}, []string{"true", "always"}},
+		{"SessionType", []string{"none", "subsystem", "default", "DEFAULT"}, []string{"shell", "yes"}},
+		{"GatewayPorts", []string{"yes", "no", "clientspecified", "ClientSpecified"}, []string{"all", "true"}},
+		{"CanonicalizeHostname", []string{"yes", "no", "always", "ALWAYS"}, []string{"auto", "true"}},
+		{"ControlMaster", []string{"yes", "no", "ask", "auto", "autoask", "AutoAsk"}, []string{"always", "true"}},
+		{"VerifyHostKeyDNS", []string{"yes", "no", "ask", "ASK"}, []string{"always", "true"}},
+		{"UpdateHostKeys", []string{"yes", "no", "ask", "ASK"}, []string{"auto", "true"}},
+		{"FingerprintHash", []string{"md5", "sha256", "SHA256"}, []string{"sha1", "sha512"}},
+		{"LogLevel", []string{"quiet", "fatal", "error", "info", "verbose", "debug", "debug1", "debug2", "debug3", "VERBOSE"}, []string{"warn", "trace", "debug4"}},
+		{"AddKeysToAgent", []string{"yes", "no", "ask", "confirm", "600", "1h", "10m30s", "1w2d3h4m5s", "confirm 10m", "CONFIRM 1h30m"}, []string{"ask 1h", "confirm invalid", "definitely-invalid", "-5m", "10x"}},
+		{"ControlPersist", []string{"yes", "no", "YES", "0", "600", "10m", "1h30m", "1w2d3h4m5s"}, []string{"true", "definitely-invalid", "-10", "10x"}},
+	}
+	for _, tc := range enumCases {
+		for _, okVal := range tc.valid {
+			s := base
+			if err := SetSSHOption(&s, tc.key, okVal); err != nil {
+				t.Fatalf("SetSSHOption(%s=%s) error = %v", tc.key, okVal, err)
+			}
+			if err := ValidateServer(s); err != nil {
+				t.Fatalf("ValidateServer rejected valid %s=%q: %v", tc.key, okVal, err)
+			}
+		}
+		for _, badVal := range tc.invalid {
+			s := base
+			if err := SetSSHOption(&s, tc.key, badVal); err != nil {
+				t.Fatalf("SetSSHOption(%s=%s) error = %v", tc.key, badVal, err)
+			}
+			if err := ValidateServer(s); err == nil {
+				t.Fatalf("ValidateServer accepted invalid %s=%q", tc.key, badVal)
+			}
+		}
+	}
+	// Verify "ask 1h" is rejected for AddKeysToAgent.
+	sAskTime := base
+	sAskTime.AddKeysToAgent = "ask 1h"
+	if err := ValidateServer(sAskTime); err == nil {
+		t.Fatal("ValidateServer accepted invalid AddKeysToAgent='ask 1h'")
+	}
+
+	// ForwardAgent allows yes/no, $ENV, and arbitrary socket paths without false positives.
+	for _, faVal := range []string{"yes", "no", "$SSH_AUTH_SOCK", "~/.ssh/agent.sock", "/tmp/my agent/agent.sock"} {
+		s := base
+		s.ForwardAgent = faVal
+		if err := ValidateServer(s); err != nil {
+			t.Fatalf("ValidateServer rejected valid ForwardAgent=%q: %v", faVal, err)
+		}
+	}
+
+	// AddKeysToAgent with space ("confirm 1h") quotes cleanly in BuildSSHCommand -> ParseSSHCommand.
+	confirmSrv := base
+	confirmSrv.AddKeysToAgent = "confirm 1h"
+	built := BuildSSHCommand(confirmSrv)
+	parsed, err := ParseSSHCommand(built)
+	if err != nil || parsed.AddKeysToAgent != "confirm 1h" {
+		t.Fatalf("AddKeysToAgent round-trip failed: cmd=%q parsed=%q err=%v", built, parsed.AddKeysToAgent, err)
+	}
+}

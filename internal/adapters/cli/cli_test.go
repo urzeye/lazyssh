@@ -1088,3 +1088,68 @@ Host multi sec
 		}
 	}
 }
+
+func TestEnumeratedOptionValidationInCLI(t *testing.T) {
+	env := newTestEnv(t, "Host existing\n    HostName example.com\n")
+	origCfg, err := os.ReadFile(env.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid boolean/enumerated/duration options must fail across add, edit, import, and --dry-run.
+	for _, badArgs := range [][]string{
+		{"add", "broken", "--host", "example.com", "-o", "PasswordAuthentication=definitely-invalid"},
+		{"add", "broken", "--host", "example.com", "-o", "PasswordAuthentication=definitely-invalid", "--dry-run"},
+		{"add", "broken", "--host", "example.com", "-o", "BatchMode=true"},
+		{"add", "broken", "--host", "example.com", "-o", "BatchMode=true", "--dry-run"},
+		{"add", "broken", "--host", "example.com", "-o", "StrictHostKeyChecking=invalid"},
+		{"add", "broken", "--host", "example.com", "-o", "ControlPersist=definitely-invalid"},
+		{"add", "broken", "--host", "example.com", "-o", "AddKeysToAgent=definitely-invalid"},
+		{"edit", "existing", "-o", "PasswordAuthentication=definitely-invalid"},
+		{"edit", "existing", "-o", "BatchMode=true", "--dry-run"},
+		{"edit", "existing", "-o", "LogLevel=notalevel"},
+		{"import", "ssh -o PasswordAuthentication=definitely-invalid example.com"},
+		{"import", "ssh -o BatchMode=true example.com", "--dry-run"},
+	} {
+		out, _, err := env.run(t, append(badArgs, "--json"), "", false, "")
+		if err == nil || out != "" {
+			t.Fatalf("expected error with empty stdout for %v, got err=%v out=%q", badArgs, err, out)
+		}
+	}
+
+	// Config file must remain untouched after all rejected mutations.
+	afterBadCfg, _ := os.ReadFile(env.configPath)
+	if !bytes.Equal(origCfg, afterBadCfg) {
+		t.Fatal("rejected enumerated option mutations modified ssh config")
+	}
+
+	// Valid case-insensitive booleans, advanced enums, OpenSSH durations, and ForwardAgent $ENV succeed.
+	validAddArgs := []string{
+		"add", "hardened",
+		"--host", "example.com",
+		"-o", "PasswordAuthentication=NO",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "PubkeyAuthentication=unbound",
+		"-o", "ControlMaster=autoask",
+		"-o", "ControlPersist=10m",
+		"-o", "AddKeysToAgent=confirm 1h",
+		"-o", "LogLevel=VERBOSE",
+		"-o", "ForwardAgent=$SSH_AUTH_SOCK",
+		"--json",
+	}
+	if _, _, err := env.run(t, append(slices.Clone(validAddArgs), "--dry-run"), "", false, ""); err != nil {
+		t.Fatalf("valid enumerated add --dry-run failed: %v", err)
+	}
+	out, errOut, err := env.run(t, validAddArgs, "", false, "")
+	if err != nil || errOut != "" {
+		t.Fatalf("valid enumerated add failed: err=%v stderr=%q", err, errOut)
+	}
+	assertSingleLineJSON(t, out)
+
+	if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil {
+		cfgOut, cfgErr := exec.Command(sshBin, "-G", "-F", env.configPath, "--", "hardened").CombinedOutput()
+		if cfgErr != nil {
+			t.Fatalf("ssh -G -F on hardened host failed: %v\n%s", cfgErr, cfgOut)
+		}
+	}
+}

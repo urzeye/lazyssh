@@ -34,6 +34,23 @@ var (
 	UserFieldPattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9.@:_\\/+=-]*$`)
 	// PositiveIntPattern matches positive base-10 integers.
 	PositiveIntPattern = regexp.MustCompile(`^[1-9]\d*$`)
+	// openSSHTimePattern matches OpenSSH convtime() durations (e.g. 600, 10m, 1h30m, 1w2d).
+	openSSHTimePattern = regexp.MustCompile(`^(\d+[smhdwSMHDW])+\d*$|^\d+$`)
+)
+
+var (
+	enumYesNo                = []string{"yes", "no"}
+	enumYesNoAsk             = []string{"yes", "no", "ask"}
+	enumPubkeyAuth           = []string{"yes", "no", "unbound", "host-bound"}
+	enumStrictHostKeyCheck   = []string{"yes", "no", "ask", "accept-new", "off"}
+	enumAddressFamily        = []string{"any", "inet", "inet6"}
+	enumRequestTTY           = []string{"yes", "no", "force", "auto"}
+	enumSessionType          = []string{"none", "subsystem", "default"}
+	enumGatewayPorts         = []string{"yes", "no", "clientspecified"}
+	enumCanonicalizeHostname = []string{"yes", "no", "always"}
+	enumControlMaster        = []string{"yes", "no", "ask", "auto", "autoask"}
+	enumFingerprintHash      = []string{"md5", "sha256"}
+	enumLogLevel             = []string{"quiet", "fatal", "error", "info", "verbose", "debug", "debug1", "debug2", "debug3"}
 )
 
 // ValidateServer validates all supported SSH configuration fields on srv.
@@ -42,6 +59,9 @@ func ValidateServer(srv domain.Server) error {
 		return err
 	}
 	if err := validateServerAdvancedFields(srv); err != nil {
+		return err
+	}
+	if err := validateServerEnumFields(srv); err != nil {
 		return err
 	}
 	return validateServerControlChars(srv)
@@ -113,6 +133,103 @@ func validateServerAdvancedFields(srv domain.Server) error {
 		}
 	}
 	return nil
+}
+
+func validateServerEnumFields(srv domain.Server) error {
+	enumChecks := []struct {
+		name    string
+		val     string
+		allowed []string
+	}{
+		// Pure yes/no boolean directives
+		{"ClearAllForwardings", srv.ClearAllForwardings, enumYesNo},
+		{"ExitOnForwardFailure", srv.ExitOnForwardFailure, enumYesNo},
+		{"CanonicalizeFallbackLocal", srv.CanonicalizeFallbackLocal, enumYesNo},
+		{"IdentitiesOnly", srv.IdentitiesOnly, enumYesNo},
+		{"PasswordAuthentication", srv.PasswordAuthentication, enumYesNo},
+		{"KbdInteractiveAuthentication", srv.KbdInteractiveAuthentication, enumYesNo},
+		{"ForwardX11", srv.ForwardX11, enumYesNo},
+		{"ForwardX11Trusted", srv.ForwardX11Trusted, enumYesNo},
+		{"Compression", srv.Compression, enumYesNo},
+		{"TCPKeepAlive", srv.TCPKeepAlive, enumYesNo},
+		{"BatchMode", srv.BatchMode, enumYesNo},
+		{"CheckHostIP", srv.CheckHostIP, enumYesNo},
+		{"HashKnownHosts", srv.HashKnownHosts, enumYesNo},
+		{"VisualHostKey", srv.VisualHostKey, enumYesNo},
+		{"PermitLocalCommand", srv.PermitLocalCommand, enumYesNo},
+		// Specific enumerated directives
+		{"PubkeyAuthentication", srv.PubkeyAuthentication, enumPubkeyAuth},
+		{"StrictHostKeyChecking", srv.StrictHostKeyChecking, enumStrictHostKeyCheck},
+		{"AddressFamily", srv.AddressFamily, enumAddressFamily},
+		{"RequestTTY", srv.RequestTTY, enumRequestTTY},
+		{"SessionType", srv.SessionType, enumSessionType},
+		{"GatewayPorts", srv.GatewayPorts, enumGatewayPorts},
+		{"CanonicalizeHostname", srv.CanonicalizeHostname, enumCanonicalizeHostname},
+		{"ControlMaster", srv.ControlMaster, enumControlMaster},
+		{"VerifyHostKeyDNS", srv.VerifyHostKeyDNS, enumYesNoAsk},
+		{"UpdateHostKeys", srv.UpdateHostKeys, enumYesNoAsk},
+		{"FingerprintHash", srv.FingerprintHash, enumFingerprintHash},
+		{"LogLevel", srv.LogLevel, enumLogLevel},
+	}
+	for _, c := range enumChecks {
+		if err := validateEnumValue(c.val, c.allowed); err != nil {
+			return fmt.Errorf("%s: %w", c.name, err)
+		}
+	}
+	if err := ValidateAddKeysToAgent(srv.AddKeysToAgent); err != nil {
+		return fmt.Errorf("AddKeysToAgent: %w", err)
+	}
+	if err := ValidateControlPersist(srv.ControlPersist); err != nil {
+		return fmt.Errorf("ControlPersist: %w", err)
+	}
+	return nil
+}
+
+func validateEnumValue(value string, allowed []string) error {
+	if value == "" {
+		return nil
+	}
+	for _, option := range allowed {
+		if strings.EqualFold(value, option) {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid value %q; must be one of: %s", value, strings.Join(allowed, ", "))
+}
+
+// ValidateAddKeysToAgent validates AddKeysToAgent values: yes, no, ask, confirm,
+// an OpenSSH time duration (e.g. 600, 1h, 10m30s), or "confirm <time>".
+func ValidateAddKeysToAgent(value string) error {
+	if value == "" {
+		return nil
+	}
+	fields := strings.Fields(value)
+	switch len(fields) {
+	case 1:
+		v := fields[0]
+		if strings.EqualFold(v, sshYes) || strings.EqualFold(v, sshNo) ||
+			strings.EqualFold(v, sshAsk) || strings.EqualFold(v, "confirm") ||
+			openSSHTimePattern.MatchString(v) {
+			return nil
+		}
+	case 2:
+		if strings.EqualFold(fields[0], "confirm") && openSSHTimePattern.MatchString(fields[1]) {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid value %q; must be yes, no, ask, confirm, an OpenSSH time format, or 'confirm <time>'", value)
+}
+
+// ValidateControlPersist validates ControlPersist values: yes, no, or an OpenSSH
+// time duration (e.g. 0, 600, 10m, 1h30m).
+func ValidateControlPersist(value string) error {
+	if value == "" {
+		return nil
+	}
+	if strings.EqualFold(value, sshYes) || strings.EqualFold(value, sshNo) || openSSHTimePattern.MatchString(value) {
+		return nil
+	}
+	return fmt.Errorf("invalid value %q; must be yes, no, or an OpenSSH time format (e.g. 600, 10m, 1h30m)", value)
 }
 
 func validateServerControlChars(srv domain.Server) error {
