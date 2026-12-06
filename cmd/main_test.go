@@ -16,23 +16,46 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-
-	"go.uber.org/zap"
 )
 
-func TestVersionFlagOutputsVersion(t *testing.T) {
-	cmd := newRootCommand(zap.NewNop().Sugar(), t.TempDir())
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--version"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("--version failed: %v", err)
+func TestVersionAndHelpDoNotTouchUnwritableHome(t *testing.T) {
+	// Point HOME to a regular file so any attempt to create $HOME/.lazyssh fails.
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), version) {
-		t.Fatalf("--version output = %q, want version %q", out.String(), version)
-	}
+	t.Setenv("HOME", blockingFile)
+	t.Setenv("USERPROFILE", blockingFile)
+
+	t.Run("version flag", func(t *testing.T) {
+		cmd := newRootCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--version"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("--version failed with unwritable HOME: %v", err)
+		}
+		if !strings.Contains(out.String(), version) {
+			t.Fatalf("--version output = %q, want version %q", out.String(), version)
+		}
+	})
+
+	t.Run("help flag", func(t *testing.T) {
+		cmd := newRootCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--help"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("--help failed with unwritable HOME: %v", err)
+		}
+		if !strings.Contains(out.String(), "Lazy SSH server picker TUI") {
+			t.Fatalf("--help output unexpected: %q", out.String())
+		}
+	})
 }
 
 func TestFormatVersion(t *testing.T) {
@@ -52,8 +75,9 @@ func TestEnvBool(t *testing.T) {
 	}{
 		{name: "one", value: "1", want: true},
 		{name: "true", value: "true", want: true},
+		{name: "mixed case with spaces", value: "  True ", want: true},
 		{name: "yes", value: "yes", want: true},
-		{name: "on", value: "on", want: true},
+		{name: "on uppercase", value: "ON", want: true},
 		{name: "zero", value: "0", want: false},
 		{name: "false", value: "false", want: false},
 		{name: "empty", value: "", want: false},

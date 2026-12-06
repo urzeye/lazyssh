@@ -15,124 +15,134 @@
 package services
 
 import (
+	"bytes"
+	"encoding/binary"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestParseSSHProcessLine(t *testing.T) {
+func TestParseSSHProcess(t *testing.T) {
 	tests := []struct {
 		name        string
-		line        string
+		args        []string
 		wantAlias   string
 		wantDest    string
 		wantForward []string
 	}{
 		{
 			name:      "simple alias",
-			line:      "12345 ssh prod",
+			args:      []string{"ssh", "prod"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
-			name:      "config file option",
-			line:      "12346 ssh -F /tmp/config prod",
+			name:      "config file option with spaces in path",
+			args:      []string{"ssh", "-F", "/tmp/ssh configs/config", "prod"},
+			wantAlias: "prod",
+			wantDest:  "prod",
+		},
+		{
+			name:      "option value containing spaces",
+			args:      []string{"ssh", "-o", "ServerAliveInterval 60", "prod"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
 			name:        "local forward",
-			line:        "12347 ssh -L 8080:localhost:80 prod",
+			args:        []string{"ssh", "-L", "8080:localhost:80", "prod"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"8080:localhost:80"},
 		},
 		{
 			name:        "compact forward and user destination",
-			line:        "12348 /usr/bin/ssh -N -D1080 ops@example.com",
+			args:        []string{"/usr/bin/ssh", "-N", "-D1080", "ops@example.com"},
 			wantAlias:   "example.com",
 			wantDest:    "ops@example.com",
 			wantForward: []string{"1080"},
 		},
 		{
-			name:      "quoted destination",
-			line:      "12349 ssh -o StrictHostKeyChecking=no 'prod web'",
+			name:      "destination with space",
+			args:      []string{"ssh", "-o", "StrictHostKeyChecking=no", "prod web"},
 			wantAlias: "prod web",
 			wantDest:  "prod web",
 		},
 		{
 			name:      "bind interface option",
-			line:      "12350 ssh -B en0 prod",
+			args:      []string{"ssh", "-B", "en0", "prod"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
 			name:      "escape char option",
-			line:      "12351 ssh -e none prod",
+			args:      []string{"ssh", "-e", "none", "prod"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
 			name:      "unbracketed ipv6 destination",
-			line:      "12352 ssh user@2001:db8::1",
+			args:      []string{"ssh", "user@2001:db8::1"},
 			wantAlias: "2001:db8::1",
 			wantDest:  "user@2001:db8::1",
 		},
 		{
 			name:        "combined short flags with local forward",
-			line:        "12353 ssh -NfL 8080:localhost:80 prod",
+			args:        []string{"ssh", "-NfL", "8080:localhost:80", "prod"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"8080:localhost:80"},
 		},
 		{
 			name:        "combined short flags with attached dynamic forward",
-			line:        "12354 ssh -fND1080 prod",
+			args:        []string{"ssh", "-fND1080", "prod"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"1080"},
 		},
 		{
 			name:      "combined short flags with port option",
-			line:      "12355 ssh -4p 2222 prod",
+			args:      []string{"ssh", "-4p", "2222", "prod"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
 			name:      "ssh uri without user",
-			line:      "12356 ssh ssh://example.com:2222",
+			args:      []string{"ssh", "ssh://example.com:2222"},
 			wantAlias: "example.com",
 			wantDest:  "ssh://example.com:2222",
 		},
 		{
 			name:        "post-host local forward",
-			line:        "12357 ssh prod -L 8080:localhost:80",
+			args:        []string{"ssh", "prod", "-L", "8080:localhost:80"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"8080:localhost:80"},
 		},
 		{
 			name:        "post-host dynamic forward with no-command flag",
-			line:        "12358 ssh prod -D 1080 -N",
+			args:        []string{"ssh", "prod", "-D", "1080", "-N"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"1080"},
 		},
 		{
 			name:        "pre and post host forwards",
-			line:        "12359 ssh -L 8080:localhost:80 prod -R 9000:localhost:9000",
+			args:        []string{"ssh", "-L", "8080:localhost:80", "prod", "-R", "9000:localhost:9000"},
 			wantAlias:   "prod",
 			wantDest:    "prod",
 			wantForward: []string{"8080:localhost:80", "9000:localhost:9000"},
 		},
 		{
 			name:      "remote command flags after host are not parsed as ssh forwards",
-			line:      "12360 ssh prod ls -L /tmp",
+			args:      []string{"ssh", "prod", "ls", "-L", "/tmp"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
 		{
 			name:      "double dash after host stops ssh option parsing",
-			line:      "12361 ssh prod -- -L 8080:localhost:80",
+			args:      []string{"ssh", "prod", "--", "-L", "8080:localhost:80"},
 			wantAlias: "prod",
 			wantDest:  "prod",
 		},
@@ -140,9 +150,13 @@ func TestParseSSHProcessLine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := parseSSHProcessLine(tt.line)
+			got, ok := parseSSHProcess(processInfo{
+				PID:     12345,
+				Args:    tt.args,
+				Command: strings.Join(tt.args, " "),
+			})
 			if !ok {
-				t.Fatalf("parseSSHProcessLine() ok = false, want true")
+				t.Fatalf("parseSSHProcess() ok = false, want true")
 			}
 			if got.Alias != tt.wantAlias {
 				t.Fatalf("Alias = %q, want %q", got.Alias, tt.wantAlias)
@@ -157,40 +171,103 @@ func TestParseSSHProcessLine(t *testing.T) {
 	}
 }
 
-func TestParseSSHProcessPreservesArgvBoundaries(t *testing.T) {
-	got, ok := parseSSHProcess(processInfo{
-		PID: 12345,
-		Args: []string{
-			"ssh",
-			"-F",
-			"/tmp/ssh configs/config",
-			"prod",
-		},
-		Command: "ssh -F /tmp/ssh configs/config prod",
-	})
-	if !ok {
-		t.Fatalf("parseSSHProcess() ok = false, want true")
+func TestParseSSHProcessRejectsNonSessions(t *testing.T) {
+	tests := [][]string{
+		nil,
+		{"ssh-agent"},
+		{"scp", "file", "prod:/tmp"},
+		{"ssh"},
+		{"ssh", "-G", "prod"},
+		{"ssh", "-V"},
+		{"ssh", "prod", "-G"},
 	}
-	if got.Destination != "prod" {
-		t.Fatalf("Destination = %q, want prod", got.Destination)
+
+	for _, args := range tests {
+		if got, ok := parseSSHProcess(processInfo{PID: 12345, Args: args}); ok {
+			t.Fatalf("parseSSHProcess(%#v) = %#v, true; want false", args, got)
+		}
 	}
 }
 
-func TestParseSSHProcessLineRejectsNonSessions(t *testing.T) {
-	tests := []string{
-		"",
-		"not-a-pid ssh prod",
-		"12345 ssh-agent",
-		"12346 scp file prod:/tmp",
-		"12347 ssh",
-		"12348 ssh -G prod",
-		"12349 ssh -V",
-		"12350 ssh prod -G",
+func TestParseProcessLine(t *testing.T) {
+	proc, ok := parseProcessLine("  4321   /usr/bin/ssh -F /tmp/config -L 8080:localhost:80 prod  ")
+	if !ok {
+		t.Fatal("parseProcessLine() ok = false, want true")
+	}
+	wantArgs := []string{"/usr/bin/ssh", "-F", "/tmp/config", "-L", "8080:localhost:80", "prod"}
+	if proc.PID != 4321 || !slices.Equal(proc.Args, wantArgs) {
+		t.Fatalf("parseProcessLine() = %+v, want PID=4321 Args=%#v", proc, wantArgs)
 	}
 
-	for _, line := range tests {
-		if got, ok := parseSSHProcessLine(line); ok {
-			t.Fatalf("parseSSHProcessLine(%q) = %#v, true; want false", line, got)
+	for _, invalid := range []string{"", "12345", "not-a-pid ssh prod"} {
+		if got, ok := parseProcessLine(invalid); ok {
+			t.Fatalf("parseProcessLine(%q) = %+v, true; want false", invalid, got)
+		}
+	}
+}
+
+func TestParseDarwinProcArgs2(t *testing.T) {
+	buildProcArgs2 := func(argc uint32, execPath string, padding int, argv []string, envp []string) []byte {
+		var buf bytes.Buffer
+		var count [4]byte
+		binary.NativeEndian.PutUint32(count[:], argc)
+		buf.Write(count[:])
+		buf.WriteString(execPath)
+		buf.WriteByte(0)
+		for i := 0; i < padding; i++ {
+			buf.WriteByte(0)
+		}
+		for _, arg := range argv {
+			buf.WriteString(arg)
+			buf.WriteByte(0)
+		}
+		for _, env := range envp {
+			buf.WriteString(env)
+			buf.WriteByte(0)
+		}
+		return buf.Bytes()
+	}
+
+	wantArgs := []string{
+		"/usr/bin/ssh",
+		"-F",
+		"/Users/alice smith/.ssh/config",
+		"-o",
+		"ServerAliveInterval 60",
+		"-L",
+		"8080:localhost:80",
+		"prod",
+	}
+	raw := buildProcArgs2(uint32(len(wantArgs)), "/usr/bin/ssh", 3, wantArgs, []string{"HOME=/Users/alice smith", "TERM=xterm"})
+	gotArgs, ok := parseDarwinProcArgs2(raw)
+	if !ok {
+		t.Fatal("parseDarwinProcArgs2() ok = false, want true")
+	}
+	if !slices.Equal(gotArgs, wantArgs) {
+		t.Fatalf("parseDarwinProcArgs2() = %#v, want %#v", gotArgs, wantArgs)
+	}
+
+	session, ok := parseSSHProcess(processInfo{PID: 7777, Args: gotArgs, Command: strings.Join(gotArgs, " ")})
+	if !ok || session.Alias != "prod" || session.Destination != "prod" || !slices.Equal(session.Forwards, []string{"8080:localhost:80"}) {
+		t.Fatalf("parseSSHProcess(darwin procargs2) = %+v, %v", session, ok)
+	}
+
+	// Reject truncated, zero-argc, or malformed buffers.
+	for _, bad := range [][]byte{
+		nil,
+		{1, 0},
+		{0, 0, 0, 0, 's', 's', 'h', 0},
+		{1, 0, 0, 0, 's', 's', 'h'},
+		{1, 0, 0, 0, 's', 's', 'h', 0, 0, 0},
+	} {
+		if args, ok := parseDarwinProcArgs2(bad); ok {
+			t.Fatalf("parseDarwinProcArgs2(%v) = %#v, true; want false", bad, args)
+		}
+	}
+
+	if runtime.GOOS == "darwin" {
+		if _, err := listProcesses(); err != nil {
+			t.Fatalf("darwin listProcesses() error = %v", err)
 		}
 	}
 }

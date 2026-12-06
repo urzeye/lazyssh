@@ -15,6 +15,8 @@
 package services
 
 import (
+	"bytes"
+	"encoding/binary"
 	"path"
 	"sort"
 	"strconv"
@@ -55,14 +57,6 @@ func (s *serverService) ListActiveSessions() ([]domain.ActiveSession, error) {
 	return sessions, nil
 }
 
-func parseSSHProcessLine(line string) (domain.ActiveSession, bool) {
-	process, ok := parseProcessLine(line)
-	if !ok {
-		return domain.ActiveSession{}, false
-	}
-	return parseSSHProcess(process)
-}
-
 func parseProcessLine(line string) (processInfo, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -81,7 +75,7 @@ func parseProcessLine(line string) (processInfo, bool) {
 	command = strings.TrimSpace(command)
 	return processInfo{
 		PID:     pid,
-		Args:    splitCommandLine(command),
+		Args:    strings.Fields(command),
 		Command: command,
 	}, true
 }
@@ -240,43 +234,41 @@ func splitWindowsCommandLine(command string) []string {
 	return fields
 }
 
-func splitCommandLine(command string) []string {
-	fields := make([]string, 0)
-	var current strings.Builder
-	var quote rune
-	escaped := false
+// parseDarwinProcArgs2 parses the raw buffer returned by macOS sysctl
+// KERN_PROCARGS2: 4-byte native-endian argc, NUL-terminated exec_path,
+// zero or more NUL padding bytes, and NUL-terminated argv[0..argc-1].
+func parseDarwinProcArgs2(raw []byte) ([]string, bool) {
+	if len(raw) < 4 {
+		return nil, false
+	}
+	rawArgc := binary.NativeEndian.Uint32(raw[:4])
+	if rawArgc == 0 || rawArgc > 65536 {
+		return nil, false
+	}
+	argc := int(rawArgc)
 
-	for _, r := range command {
-		switch {
-		case escaped:
-			current.WriteRune(r)
-			escaped = false
-		case r == '\\':
-			escaped = true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				current.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote = r
-		case r == ' ' || r == '\t' || r == '\n':
-			if current.Len() > 0 {
-				fields = append(fields, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteRune(r)
+	pos := 4
+	execEnd := bytes.IndexByte(raw[pos:], 0)
+	if execEnd < 0 {
+		return nil, false
+	}
+	pos += execEnd
+	for pos < len(raw) && raw[pos] == 0 {
+		pos++
+	}
+	if pos >= len(raw) {
+		return nil, false
+	}
+
+	args := make([]string, 0, min(argc, 16))
+	for len(args) < argc && pos < len(raw) {
+		end := bytes.IndexByte(raw[pos:], 0)
+		if end < 0 {
+			args = append(args, string(raw[pos:]))
+			break
 		}
+		args = append(args, string(raw[pos:pos+end]))
+		pos += end + 1
 	}
-
-	if escaped {
-		current.WriteRune('\\')
-	}
-	if current.Len() > 0 {
-		fields = append(fields, current.String())
-	}
-
-	return fields
+	return args, len(args) > 0
 }
