@@ -76,7 +76,7 @@ var SSHFieldDefaults = map[string]string{
 	"Ciphers":               "", // default ciphers
 	"MACs":                  "", // default MACs
 	"CheckHostIP":           "no",
-	"FingerprintHash":       "SHA256", // OpenSSH uses uppercase SHA256
+	"FingerprintHash":       "sha256",
 	"VerifyHostKeyDNS":      "no",
 	"UpdateHostKeys":        "no",
 	"HashKnownHosts":        "no",
@@ -116,15 +116,6 @@ func GetSSHFieldDefault(fieldName string) string {
 		return value
 	}
 	return ""
-}
-
-// GetSSHFieldDefaultWithFallback returns the default value for a given SSH field
-// with a fallback value if no default is defined
-func GetSSHFieldDefaultWithFallback(fieldName, fallback string) string {
-	if value, exists := SSHFieldDefaults[fieldName]; exists {
-		return value
-	}
-	return fallback
 }
 
 // GetFieldPlaceholder returns an appropriate placeholder for a form field
@@ -184,7 +175,7 @@ func GetFieldPlaceholder(fieldName string) string {
 		return "e.g., ~/.ssh/id_rsa, ~/.ssh/id_ed25519"
 	case "Tags":
 		return "comma-separated tags"
-	case "ProxyJump": //nolint:goconst // Field name used in switch case
+	case "ProxyJump":
 		return "e.g., bastion.example.com"
 	case "ProxyCommand":
 		return "e.g., ssh -W %h:%p jump.example.com"
@@ -216,7 +207,7 @@ func GetFieldPlaceholder(fieldName string) string {
 	case "SendEnv":
 		return "e.g., LANG, LC_*, TERM"
 	case "SetEnv":
-		return "e.g., FOO=bar, DEBUG=1"
+		return "e.g., FOO=bar NO_PROXY=localhost,127.0.0.1"
 
 	// Fields with no placeholder
 	default:

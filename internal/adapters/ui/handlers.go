@@ -693,7 +693,7 @@ func (t *tui) showDeleteConfirmModal(server domain.Server) {
 
 	modal := tview.NewModal().
 		SetText(msg).
-		AddButtons([]string{"[yellow]C[-]ancel", "[yellow]D[-]elete"}).
+		AddButtons([]string{"[::bu]C[-:-:-]ancel", "[::bu]D[-:-:-]elete"}).
 		SetDoneFunc(func(buttonIndex int, buttonLabel string) {
 			if buttonIndex == 1 {
 				confirmDelete()

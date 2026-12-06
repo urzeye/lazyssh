@@ -105,7 +105,7 @@ func formatServerLine(s domain.Server, maxAliasWidth int, isFwd bool) (primary, 
 	}
 	// Use a consistent color for alias; host/IP fixed width; then forwarding column
 	primary = fmt.Sprintf(
-		"%s [%s::b]%s[-] [%s]%-18s[-] %s [%s]Last SSH: %-8s[-]  %s %s",
+		"%s [%s::b]%s[-:-:-] [%s]%-18s[-] %s [%s]Last SSH: %-8s[-]  %s %s",
 		icon,
 		CurrentTheme.AliasText,
 		tview.Escape(paddedAlias),

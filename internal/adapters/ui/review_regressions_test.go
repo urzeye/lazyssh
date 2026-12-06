@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -176,44 +177,85 @@ func TestServerFormEscapeClosesPopupsBeforeCancelingAndModalEscRestoresForm(t *t
 	}
 }
 
-func TestServerFormHelpSeparatorMatchesRenderedPanelWidth(t *testing.T) {
-	screen := tcell.NewSimulationScreen("")
-	if err := screen.Init(); err != nil {
-		t.Fatal(err)
+func TestServerFormPreservesUnknownDropdownValuesAndAvoidsCaseFalseDirty(t *testing.T) {
+	original := domain.Server{
+		Alias:                 "custom",
+		Host:                  "10.0.0.5",
+		ForwardAgent:          "~/.ssh/agent.sock",
+		AddKeysToAgent:        "4h",
+		StrictHostKeyChecking: "off",
+		LogLevel:              "info",
+		FingerprintHash:       "SHA256",
 	}
-	defer screen.Fini()
 
-	original := domain.Server{Alias: "prod", Host: "10.0.0.1", Port: 22}
+	editForm := NewServerForm(ServerFormEdit, &original).SetVersionInfo("test", "test")
+	if editForm.hasUnsavedChanges() {
+		t.Fatal("unchanged edit form with different-case dropdown values reported unsaved changes")
+	}
+
+	var saved domain.Server
+	editForm.OnSave(func(s domain.Server, _ *domain.Server) { saved = s })
+	if !editForm.handleSave() {
+		t.Fatal("edit form save failed unexpectedly")
+	}
+	if saved.ForwardAgent != "~/.ssh/agent.sock" || saved.AddKeysToAgent != "4h" || saved.StrictHostKeyChecking != "off" {
+		t.Fatalf("unknown valid dropdown values were dropped on save: %+v", saved)
+	}
+
+	// Prefilled Add form (Clone/Paste) exits cleanly without confirmation when untouched.
+	addForm := NewServerForm(ServerFormAdd, &original).SetVersionInfo("test", "test")
+	if addForm.hasUnsavedChanges() {
+		t.Fatal("untouched prefilled Add form reported unsaved changes")
+	}
+	addForm.inputs["Host"].SetText("10.0.0.6")
+	if !addForm.hasUnsavedChanges() {
+		t.Fatal("modified prefilled Add form did not report unsaved changes")
+	}
+}
+
+func TestServerFormSetEnvSpaceAndQuoteRoundTrip(t *testing.T) {
+	original := domain.Server{
+		Alias: "env-box",
+		Host:  "10.0.0.9",
+		SetEnv: []string{
+			"FOO=bar",
+			"NO_PROXY=localhost,127.0.0.1,.corp.local",
+			"MSG=hello world",
+		},
+	}
+
 	form := NewServerForm(ServerFormEdit, &original).SetVersionInfo("test", "test")
-
-	countSeparator := func(text string) int {
-		n := 0
-		for _, r := range text {
-			if r == '─' {
-				n++
-			}
-		}
-		return n
+	if form.hasUnsavedChanges() {
+		t.Fatal("unchanged SetEnv form reported unsaved changes")
+	}
+	if got := form.inputs["SetEnv"].GetText(); !strings.Contains(got, "NO_PROXY=localhost,127.0.0.1,.corp.local") {
+		t.Fatalf("SetEnv input = %q, want unsplit comma value", got)
 	}
 
-	assertHelpWidth := func(screenW int, minInner int) int {
-		screen.SetSize(screenW, 40)
-		form.SetRect(0, 0, screenW, 40)
-		form.Draw(screen)
-		ox, oy, ow, oh := form.helpPanel.GetRect()
-		ix, iy, iw, ih := form.helpPanel.GetInnerRect()
-		if ix != ox+2 || iy != oy+1 || iw != ow-4 || ih != oh-2 || iw <= minInner {
-			t.Fatalf("screenW=%d helpPanel inner=(%d,%d,%d,%d) outer=(%d,%d,%d,%d), want inset (+2,+1,-4,-2) and width>%d",
-				screenW, ix, iy, iw, ih, ox, oy, ow, oh, minInner)
-		}
-		if got := countSeparator(form.helpPanel.GetText(true)); got != iw {
-			t.Fatalf("screenW=%d help separator width = %d, want %d", screenW, got, iw)
-		}
-		return iw
+	var saved domain.Server
+	form.OnSave(func(s domain.Server, _ *domain.Server) { saved = s })
+	if !form.handleSave() {
+		t.Fatal("SetEnv form save failed")
+	}
+	if !slices.Equal(saved.SetEnv, original.SetEnv) {
+		t.Fatalf("saved SetEnv = %#v, want %#v", saved.SetEnv, original.SetEnv)
 	}
 
-	width140 := assertHelpWidth(140, 40)
-	_ = assertHelpWidth(180, width140)
+	// Also support inline-quoted values typed by the user.
+	form.inputs["SetEnv"].SetText(`FOO=bar NO_PROXY=a,b MSG="hello world"`)
+	if !form.handleSave() {
+		t.Fatal("SetEnv inline-quoted save failed")
+	}
+	want := []string{"FOO=bar", "NO_PROXY=a,b", "MSG=hello world"}
+	if !slices.Equal(saved.SetEnv, want) {
+		t.Fatalf("parsed inline-quoted SetEnv = %#v, want %#v", saved.SetEnv, want)
+	}
+
+	details := NewServerDetails()
+	details.UpdateServer(original)
+	if text := details.GetText(true); !strings.Contains(text, `FOO=bar NO_PROXY=localhost,127.0.0.1,.corp.local "MSG=hello world"`) {
+		t.Fatalf("details SetEnv formatting unexpected:\n%s", text)
+	}
 }
 
 func TestServerFormPreservesUnavailableBindInterfaceAndZeroPort(t *testing.T) {

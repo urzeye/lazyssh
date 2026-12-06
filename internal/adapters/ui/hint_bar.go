@@ -21,7 +21,7 @@ func NewHintBar() *tview.TextView {
 	hint.SetBackgroundColor(CurrentTheme.InputBackground)
 	hint.SetText(
 		colorText(CurrentTheme.HostText, "Press ") +
-			"[::b]/[-:-:b] or [::b]0[-:-:b] to search  •  [::b]1[-:-:b] Servers  •  [::b]2[-:-:b] Details[-]",
+			"[::b]/[-:-:-] or [::b]0[-:-:-] to search  •  [::b]1[-:-:-] Servers  •  [::b]2[-:-:-] Details",
 	)
 	return hint
 }

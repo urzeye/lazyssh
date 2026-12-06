@@ -64,8 +64,8 @@ func (h *AppHeader) buildLeftSection(bg tcell.Color) *tview.TextView {
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft)
 	left.SetBackgroundColor(bg)
-	stylizedName := "🚀 [" + CurrentTheme.AliasText + "::b]lazy[-]" +
-		"[" + CurrentTheme.AccentStrong + "::b]ssh[-]"
+	stylizedName := "🚀 [" + CurrentTheme.AliasText + "::b]lazy[-:-:-]" +
+		"[" + CurrentTheme.AccentStrong + "::b]ssh[-:-:-]"
 	left.SetText(stylizedName)
 	return left
 }
@@ -101,7 +101,7 @@ func (h *AppHeader) buildRightSection(bg tcell.Color) *tview.TextView {
 	right.SetBackgroundColor(bg)
 	currentTime := time.Now().Format("Mon, 02 Jan 2006 15:04")
 	right.SetText(
-		"[" + CurrentTheme.Accent + "::u]🔗 " + h.repoURL + "[-]  " +
+		"[" + CurrentTheme.Accent + "::u]🔗 " + h.repoURL + "[-:-:-]  " +
 			colorText(CurrentTheme.HostText, "• "+currentTime),
 	)
 	return right
@@ -132,5 +132,5 @@ func makeTag(text, bg string) string {
 	if text == "" {
 		return ""
 	}
-	return "[black:" + bg + "::b]  " + text + "  [-]"
+	return "[" + CurrentTheme.BadgeText + ":" + bg + ":b]  " + tview.Escape(text) + "  [-:-:-]"
 }

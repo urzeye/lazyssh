@@ -25,16 +25,6 @@ type FieldHelp struct {
 	Category    string   // Category for grouping
 }
 
-// HelpDisplayMode defines how help is displayed
-type HelpDisplayMode int
-
-const (
-	HelpModeOff     HelpDisplayMode = iota // No help shown
-	HelpModeCompact                        // Single line help
-	HelpModeNormal                         // Standard help panel
-	HelpModeFull                           // Detailed help with all info
-)
-
 // GetFieldHelp returns help information for a specific field
 func GetFieldHelp(fieldName string) *FieldHelp {
 	if help, exists := fieldHelpData[fieldName]; exists {
@@ -50,43 +40,14 @@ func GetFieldHelp(fieldName string) *FieldHelp {
 
 // formatDefaultValue formats the default value for display in help
 func formatDefaultValue(fieldName, value string) string {
-	// Special formatting for certain fields
 	switch fieldName {
 	case "ConnectTimeout":
-		if value == "" {
-			return "none (system default)"
-		}
 		return value + " seconds"
 	case "ServerAliveInterval":
 		if value == "0" {
 			return "0 (disabled)"
 		}
 		return value + " seconds"
-	case "ControlPath", "ProxyJump", "ProxyCommand", "RemoteCommand",
-		"LocalForward", "RemoteForward", "DynamicForward",
-		"LocalCommand", "SendEnv", "SetEnv", "BindAddress", "BindInterface",
-		"CanonicalDomains", "CanonicalizePermittedCNAMEs",
-		"PubkeyAcceptedAlgorithms", "HostbasedAcceptedAlgorithms",
-		"HostKeyAlgorithms", "Ciphers", "MACs", "KexAlgorithms":
-		if value == "" {
-			return "none" //nolint:goconst // "none" here means empty/not configured, different from sessionTypeNone
-		}
-		return value
-	case "PreferredAuthentications":
-		if value == "gssapi-with-mic,hostbased,publickey,keyboard-interactive,password" {
-			return "gssapi-with-mic,hostbased,publickey,keyboard-interactive,password"
-		}
-		return value
-	case "IdentityAgent":
-		if value == "SSH_AUTH_SOCK" {
-			return "SSH_AUTH_SOCK"
-		}
-		return value
-	case "User":
-		if value == "" {
-			return "current username"
-		}
-		return value
 	default:
 		return value
 	}
@@ -671,52 +632,11 @@ var fieldHelpData = map[string]FieldHelp{
 	},
 	"SetEnv": {
 		Field:       "SetEnv",
-		Description: "Set environment variables for the SSH session.",
-		Syntax:      "VAR=value[,VAR=value,...]  ",
-		Examples:    []string{"FOO=bar", "DEBUG=1", "PATH=/custom/path:$PATH"},
+		Description: "Set environment variables for the SSH session (space-separated; quote values containing spaces).",
+		Syntax:      "VAR=value [VAR=value ...]",
+		Examples:    []string{"FOO=bar DEBUG=1", "NO_PROXY=localhost,127.0.0.1", `MSG="hello world"`},
 		Default:     "none",
 		Since:       "OpenSSH 7.8+",
 		Category:    "Environment",
 	},
-}
-
-// GetFieldsByCategory returns all fields in a specific category
-func GetFieldsByCategory(category string) []string {
-	// Pre-count to allocate correct capacity
-	count := 0
-	for _, help := range fieldHelpData {
-		if help.Category == category {
-			count++
-		}
-	}
-
-	fields := make([]string, 0, count)
-	for name, help := range fieldHelpData {
-		if help.Category == category {
-			fields = append(fields, name)
-		}
-	}
-	return fields
-}
-
-// GetAllCategories returns all available help categories
-func GetAllCategories() []string {
-	categories := make(map[string]bool)
-	for _, help := range fieldHelpData {
-		categories[help.Category] = true
-	}
-
-	// Convert to slice with defined order
-	orderedCategories := []string{
-		"Basic", "Connection", "Forwarding", "Authentication",
-		"Multiplexing", "Keep-Alive", "Security", "Debugging",
-	}
-
-	var result []string
-	for _, cat := range orderedCategories {
-		if categories[cat] {
-			result = append(result, cat)
-		}
-	}
-	return result
 }

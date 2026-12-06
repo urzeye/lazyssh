@@ -261,7 +261,7 @@ func validatePort(value string) error {
 
 // validateConnectTimeout validates connection timeout
 func validateConnectTimeout(value string) error {
-	if value == "" || value == "none" {
+	if value == "" || value == sessionTypeNone {
 		return nil
 	}
 	timeout, err := strconv.Atoi(value)
@@ -306,7 +306,7 @@ func validatePasswordPrompts(value string) error {
 
 // validateEscapeChar validates escape character format
 func validateEscapeChar(value string) error {
-	if value == "" || value == "none" || value == "~" {
+	if value == "" || value == sessionTypeNone || value == "~" {
 		return nil
 	}
 	// Support ^X format (Ctrl+X)

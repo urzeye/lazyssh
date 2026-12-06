@@ -47,6 +47,7 @@ type Theme struct {
 	DimText      string
 	TagText      string
 	TagBack      string
+	BadgeText    string
 	Accent       string
 	AccentStrong string
 	Success      string
@@ -110,6 +111,7 @@ func themeForMode(mode ThemeMode) Theme {
 			DimText:             "#777777",
 			TagText:             "black",
 			TagBack:             "#9AD0FF",
+			BadgeText:           "white",
 			Accent:              "#0A66C2",
 			AccentStrong:        "#075A9E",
 			Success:             "#1F8A4C",
@@ -141,6 +143,7 @@ func themeForMode(mode ThemeMode) Theme {
 		DimText:             "#8A8A8A",
 		TagText:             "black",
 		TagBack:             "#5FAFFF",
+		BadgeText:           "black",
 		Accent:              "#55AAFF",
 		AccentStrong:        "#55D7FF",
 		Success:             "#A0FFA0",
