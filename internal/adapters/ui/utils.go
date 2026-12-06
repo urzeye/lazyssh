@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -26,10 +27,13 @@ import (
 	"github.com/urzeye/lazyssh/internal/core/domain"
 )
 
+const windowsOS = "windows"
+
 // SSH config value constants
 const (
 	sshYes   = "yes"
 	sshNo    = "no"
+	sshAsk   = "ask"
 	sshForce = "force"
 	sshAuto  = "auto"
 
@@ -187,7 +191,7 @@ func BuildSSHCommand(s domain.Server) string {
 	if s.RemoteCommand != "" {
 		// Keep this a config template: moving it to a positional command
 		// bypasses OpenSSH's percent expansion and doubles escapes on reimport.
-		parts = append(parts, "-o", shellQuote("RemoteCommand="+s.RemoteCommand))
+		addQuotedOption(&parts, "RemoteCommand", s.RemoteCommand)
 	}
 
 	// Add environment options
@@ -220,7 +224,7 @@ func BuildSSHCommand(s domain.Server) string {
 	if strings.HasPrefix(userHost, "-") {
 		parts = append(parts, "--")
 	}
-	parts = append(parts, userHost)
+	parts = append(parts, quoteIfNeeded(userHost))
 
 	return strings.Join(parts, " ")
 }
@@ -331,10 +335,13 @@ func addAuthOptions(parts *[]string, s domain.Server) {
 // addForwardingOptions adds agent and X11 forwarding options to the SSH command
 func addForwardingOptions(parts *[]string, s domain.Server) {
 	if s.ForwardAgent != "" {
-		if strings.EqualFold(s.ForwardAgent, sshYes) {
+		switch strings.ToLower(s.ForwardAgent) {
+		case sshYes:
 			*parts = append(*parts, "-A")
-		} else if strings.EqualFold(s.ForwardAgent, sshNo) {
+		case sshNo:
 			*parts = append(*parts, "-a")
+		default:
+			addQuotedOption(parts, "ForwardAgent", s.ForwardAgent)
 		}
 	}
 	if strings.EqualFold(s.ForwardX11, sshNo) {
@@ -506,6 +513,13 @@ func addTTYAndLoggingOptions(parts *[]string, s domain.Server) {
 	}
 }
 
+func shellQuote(value string) string {
+	if runtime.GOOS == windowsOS {
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
 func needsShellQuoting(val string) bool {
 	return strings.ContainsAny(val, " \t\"'`$&;|<>()*?[]{}!#^\\")
 }
@@ -636,7 +650,7 @@ func GetAvailableKnownHostsFiles() []string {
 				_ = file.Close()
 				// Convert to user-friendly path with tilde notation
 				if strings.HasPrefix(path, homeDir) {
-					relPath := strings.TrimPrefix(path, homeDir)
+					relPath := filepath.ToSlash(strings.TrimPrefix(path, homeDir))
 					files = append(files, "~"+relPath)
 				} else {
 					files = append(files, path)

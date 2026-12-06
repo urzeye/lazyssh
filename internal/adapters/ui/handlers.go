@@ -843,7 +843,7 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 			}
 			args = append(args, "-D", spec)
 		} else {
-			if err := validateHost(hostVal); err != nil {
+			if err := validateForwardHost(hostVal); err != nil {
 				showFormError("Invalid host: " + err.Error())
 				return
 			}

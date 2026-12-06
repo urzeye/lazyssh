@@ -59,12 +59,12 @@ func TestSCPCommandPreservesAliasAndConfig(t *testing.T) {
 			t.Fatalf("wrong direction in Unix command: %s", unixCmd)
 		}
 
-		winCmd, err := buildSCPCommandForPlatform("prod", `C:\config dir\custom ssh`, `C:\local dir\file's "name"`, `/remote dir/file`, upload, true, false, true)
+		winCmd, err := buildSCPCommandForPlatform("prod", `C:\config dir\custom ssh`, `C:\local dir\file's name`, `/remote dir/file`, upload, true, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantWinConfig := `"C:/config dir/custom ssh"`
-		wantWinLocal := `"C:/local dir/file's \"name\""`
+		wantWinLocal := `"C:/local dir/file's name"`
 		wantWinRemote := `"prod:/remote dir/file"`
 		if !strings.Contains(winCmd, "scp -F "+wantWinConfig+" -r -- ") || !strings.Contains(winCmd, wantWinLocal) || !strings.Contains(winCmd, wantWinRemote) {
 			t.Fatalf("unexpected Windows command: %s", winCmd)
@@ -90,6 +90,39 @@ func TestSCPCommandLegacyOption(t *testing.T) {
 	}
 	if legacy != "scp -O -F /etc/ssh/config -- /tmp/file prod:/var/tmp" {
 		t.Fatalf("unexpected legacy command: %s", legacy)
+	}
+
+	// Legacy -O escapes remote whitespace/metacharacters while keeping leading ~/ expandable.
+	legacySpace, err := buildSCPCommandForPlatform("prod", "/etc/ssh/config", "/tmp/file", "~/my docs/a b.txt", true, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacySpace != `scp -O -F /etc/ssh/config -- /tmp/file 'prod:~/my\ docs/a\ b.txt'` {
+		t.Fatalf("unexpected legacy spaced remote command: %s", legacySpace)
+	}
+}
+
+func TestSCPTrimsInputsAndWarnsWindowsPowerShellChars(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	cmd, err := buildSCPCommandForPlatform(" prod ", " config ", " ~/file.txt ", " ~/remote ", true, false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLocal := quoteSCPArg(filepath.Join(home, "file.txt"), false)
+	if !strings.Contains(cmd, wantLocal) || !strings.Contains(cmd, "prod:~/remote") {
+		t.Fatalf("trimmed SCP command unexpected: %s", cmd)
+	}
+
+	winPreview := formatSCPPreview(`scp -F config -- C:/file "prod:/tmp/$HOME"`, true)
+	if !strings.Contains(winPreview, "PowerShell") {
+		t.Fatalf("expected PowerShell hint for Windows $ path, got: %s", winPreview)
+	}
+	unixPreview := formatSCPPreview(`scp -F config -- /file 'prod:/tmp/$HOME'`, false)
+	if strings.Contains(unixPreview, "PowerShell") {
+		t.Fatalf("unexpected PowerShell hint on Unix: %s", unixPreview)
 	}
 }
 

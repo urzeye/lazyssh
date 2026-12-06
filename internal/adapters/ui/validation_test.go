@@ -25,51 +25,103 @@ func TestValidateHost(t *testing.T) {
 		wantErr bool
 	}{
 		{"Valid IP", "192.168.1.1", false},
+		{"Valid IPv6", "2001:db8::1", false},
+		{"Valid IPv6 link-local", "fe80::1%en0", false},
+		{"Valid escaped IPv6 link-local", "fe80::1%%en0", false},
 		{"Valid hostname", "example.com", false},
 		{"Valid subdomain", "api.example.com", false},
+		{"Valid FQDN trailing dot", "example.com.", false},
+		{"Valid underscore hostname", "my_service.internal", false},
+		{"Valid OpenSSH %h token", "%h.internal.example.com", false},
+		{"Valid OpenSSH %n token", "web-%n.corp", false},
 		{"Empty host", "", true},
 		{"Host with spaces", "example .com", true},
 		{"Host with invalid chars", "example@com", true},
 		{"Host starting with dot", ".example.com", true},
-		{"Host ending with dot", "example.com.", true},
+		{"Host ending with double dot", "example.com..", true},
+		{"Single dot", ".", true},
 		{"Host with empty label", "example..com", true},
 		{"Label starting with hyphen", "-example.com", true},
 		{"Label ending with hyphen", "example-.com", true},
+		{"Invalid numeric IP", "192.168.1.256", true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateHost(tt.host)
+			err := validateForwardHost(tt.host)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validateHost(%s) error = %v, wantErr %v", tt.host, err, tt.wantErr)
+				t.Errorf("validateForwardHost(%s) error = %v, wantErr %v", tt.host, err, tt.wantErr)
 			}
 		})
 	}
+
+	if err := validateHostName(""); err != nil {
+		t.Errorf("validateHostName(\"\") unexpected error: %v", err)
+	}
+	if err := validateHostName("%h.example.com."); err != nil {
+		t.Errorf("validateHostName(\"%%h.example.com.\") unexpected error: %v", err)
+	}
 }
 
-func TestValidatePortForward(t *testing.T) {
-	tests := []struct {
+func TestValidateLocalAndRemoteForward(t *testing.T) {
+	localTests := []struct {
 		name    string
 		forward string
 		wantErr bool
 	}{
 		{"Valid simple forward", "8080:localhost:80", false},
 		{"Valid with bind address", "127.0.0.1:8080:localhost:80", false},
+		{"Valid space syntax", "8080 localhost:80", false},
+		{"Valid unix socket to TCP", "/tmp/a.sock:localhost:80", false},
+		{"Valid port to unix socket", "8080:/var/run/docker.sock", false},
+		{"Valid bind port to unix socket", "127.0.0.1:8080:/var/run/docker.sock", false},
+		{"Valid unix socket to unix socket", "/tmp/a.sock:/tmp/b.sock", false},
+		{"Valid quoted unix socket space syntax", `"/tmp/my app.sock" localhost:80`, false},
 		{"Multiple forwards", "8080:localhost:80, 3000:localhost:3000", false},
 		{"Empty forward", "", false},
+		{"Port zero rejected for LocalForward", "0:localhost:80", true},
+		{"Single port rejected for LocalForward", "1080", true},
 		{"Invalid format - too few parts", "8080:localhost", true},
 		{"Invalid format - too many parts", "127.0.0.1:8080:localhost:80:extra", true},
+		{"Empty brackets target rejected", "8080:[]:80", true},
+		{"Empty brackets bind rejected", "[]:8080:localhost:80", true},
 		{"Invalid port number", "abc:localhost:80", true},
 		{"Port out of range", "70000:localhost:80", true},
 		{"Invalid bind address - malformed IP", "127.0.0.0.0.0.1:8080:localhost:80", true},
 		{"Invalid bind address - IP out of range", "192.168.1.256:8080:localhost:80", true},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := validatePortForward(tt.forward)
+	for _, tt := range localTests {
+		t.Run("local_"+tt.name, func(t *testing.T) {
+			err := validateLocalForward(tt.forward)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validatePortForward(%s) error = %v, wantErr %v", tt.forward, err, tt.wantErr)
+				t.Errorf("validateLocalForward(%q) error = %v, wantErr %v", tt.forward, err, tt.wantErr)
+			}
+		})
+	}
+
+	remoteTests := []struct {
+		name    string
+		forward string
+		wantErr bool
+	}{
+		{"Valid remote port 0", "0:localhost:3000", false},
+		{"Valid remote bind with port 0", "127.0.0.1:0:localhost:3000", false},
+		{"Valid remote SOCKS port only", "1080", false},
+		{"Valid remote SOCKS port 0", "0", false},
+		{"Valid remote SOCKS bind port", "*:1080", false},
+		{"Valid remote SOCKS IPv6 bind", "[::1]:1080", false},
+		{"Valid remote unix socket", "/tmp/remote.sock:localhost:8080", false},
+		{"Invalid target port 0", "8080:localhost:0", true},
+		{"Invalid remote SOCKS non-numeric port", "8080:localhost", true},
+		{"Empty brackets rejected", "[]:1080", true},
+	}
+
+	for _, tt := range remoteTests {
+		t.Run("remote_"+tt.name, func(t *testing.T) {
+			err := validateRemoteForward(tt.forward)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validateRemoteForward(%q) error = %v, wantErr %v", tt.forward, err, tt.wantErr)
 			}
 		})
 	}
@@ -86,6 +138,7 @@ func TestValidateDynamicForward(t *testing.T) {
 		{"Multiple forwards", "1080, 1081", false},
 		{"Empty forward", "", false},
 		{"Invalid format - too many parts", "127.0.0.1:1080:extra", true},
+		{"Empty brackets rejected", "[]:1080", true},
 		{"Invalid port number", "abc", true},
 		{"Port out of range", "70000", true},
 	}
@@ -115,7 +168,9 @@ func TestValidateBindAddress(t *testing.T) {
 		{"Address with spaces", "example .com", true},
 		{"Address with invalid chars", "example@com", true},
 		{"Address starting with dot", ".example.com", true},
-		{"Address ending with dot", "example.com.", true},
+		{"Address ending with dot", "example.com.", false},
+		{"Address ending with double dot", "example.com..", true},
+		{"IPv6 link-local zone", "fe80::1%en0", false},
 		{"Address starting with hyphen", "-example.com", true},
 		{"Address ending with hyphen", "example-.com", true},
 		{"Invalid IP-like address", "127.0.0.0.0.0.1", true},

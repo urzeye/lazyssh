@@ -291,12 +291,12 @@ func TestValidationIPv6ForwardsNumericIPQoSAndPathSyntax(t *testing.T) {
 		"8080:[2001:db8::1]:80",
 		"[::1]:8080:[2001:db8::1]:443",
 	} {
-		if err := validatePortForward(valid); err != nil {
-			t.Errorf("validatePortForward(%q) unexpected error: %v", valid, err)
+		if err := validateLocalForward(valid); err != nil {
+			t.Errorf("validateLocalForward(%q) unexpected error: %v", valid, err)
 		}
 	}
-	if err := validatePortForward("8080::80"); err == nil {
-		t.Error("validatePortForward accepted empty target host")
+	if err := validateLocalForward("8080::80"); err == nil {
+		t.Error("validateLocalForward accepted empty target host")
 	}
 	if err := validateDynamicForward("[::1]:1080"); err != nil {
 		t.Errorf("validateDynamicForward([::1]:1080) unexpected error: %v", err)
@@ -311,8 +311,8 @@ func TestValidationIPv6ForwardsNumericIPQoSAndPathSyntax(t *testing.T) {
 	if err := validateAlias("-bad"); err == nil {
 		t.Error("validateAlias accepted leading hyphen")
 	}
-	if err := validateHost("bad_host.local"); err == nil {
-		t.Error("validateHost accepted underscore inconsistent with service validation")
+	if err := validateHostName("my_host.local"); err != nil {
+		t.Errorf("validateHostName rejected valid underscore hostname: %v", err)
 	}
 	if err := validateKeyPaths(`~\.ssh\id_%h, none`); err != nil {
 		t.Errorf("validateKeyPaths rejected cross-machine/token path: %v", err)

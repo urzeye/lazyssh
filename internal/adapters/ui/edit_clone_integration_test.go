@@ -17,6 +17,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var testColorTagRe = regexp.MustCompile(`\[[^\]]*\]`)
+
 // advanceFormToField tabs through the currently focused Basic tab form until it
 // finds the InputField with the given label, verifying the widget is focused.
 func advanceFormToField(t *testing.T, app *tview.Application, wantLabel string) *tview.InputField {
@@ -37,7 +40,7 @@ func advanceFormToField(t *testing.T, app *tview.Application, wantLabel string) 
 
 	for range 12 {
 		if field, ok := app.GetFocus().(*tview.InputField); ok {
-			if stripColorTags(strings.TrimSpace(field.GetLabel())) == wantLabel {
+			if testColorTagRe.ReplaceAllString(strings.TrimSpace(field.GetLabel()), "") == wantLabel {
 				return field
 			}
 		}

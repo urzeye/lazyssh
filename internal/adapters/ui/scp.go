@@ -25,15 +25,6 @@ import (
 	"github.com/rivo/tview"
 )
 
-const windowsOS = "windows"
-
-func shellQuote(value string) string {
-	if runtime.GOOS == windowsOS {
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-	}
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
 func quoteWindowsDouble(value string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -100,6 +91,37 @@ func expandLocalHome(localPath string) (string, error) {
 	return expanded, nil
 }
 
+// escapeLegacySCPRemotePath escapes remote shell whitespace and metacharacters
+// for legacy SCP (-O) while keeping a leading "~" or "~/" expandable on the server.
+func escapeLegacySCPRemotePath(remotePath string) string {
+	if remotePath == "~" {
+		return remotePath
+	}
+	prefix := ""
+	rest := remotePath
+	if strings.HasPrefix(rest, "~/") {
+		prefix = "~/"
+		rest = rest[2:]
+	}
+	var b strings.Builder
+	b.Grow(len(remotePath))
+	b.WriteString(prefix)
+	for _, r := range rest {
+		if strings.ContainsRune(" \t\"'`$&;|<>()*?[]{}!#\\", r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func formatSCPPreview(command string, windows bool) string {
+	if windows && strings.ContainsAny(command, "$`") {
+		return command + "\nNote: In PowerShell, quote or escape $ and ` characters."
+	}
+	return command
+}
+
 func BuildSCPCommand(alias, configPath, localPath, remotePath string, upload, recursive, legacy bool) (string, error) {
 	return buildSCPCommandForPlatform(alias, configPath, localPath, remotePath, upload, recursive, legacy, runtime.GOOS == windowsOS)
 }
@@ -110,6 +132,11 @@ func buildSCPCommandForPlatform(alias, configPath, localPath, remotePath string,
 			return "", fmt.Errorf("%s must be nonempty and contain no line breaks", field.name)
 		}
 	}
+	alias = strings.TrimSpace(alias)
+	configPath = strings.TrimSpace(configPath)
+	localPath = strings.TrimSpace(localPath)
+	remotePath = strings.TrimSpace(remotePath)
+
 	if strings.HasPrefix(alias, "-") || strings.ContainsAny(alias, ":@") {
 		return "", fmt.Errorf("SCP requires a configured host alias")
 	}
@@ -127,8 +154,11 @@ func buildSCPCommandForPlatform(alias, configPath, localPath, remotePath string,
 		localPath = "./" + localPath
 	}
 	if windows {
-		configPath = strings.ReplaceAll(filepath.ToSlash(configPath), `\`, "/")
-		localPath = strings.ReplaceAll(filepath.ToSlash(localPath), `\`, "/")
+		configPath = strings.ReplaceAll(configPath, `\`, "/")
+		localPath = strings.ReplaceAll(localPath, `\`, "/")
+	}
+	if legacy {
+		remotePath = escapeLegacySCPRemotePath(remotePath)
 	}
 	args := make([]string, 0, 7)
 	if legacy {
@@ -167,7 +197,7 @@ func (t *tui) handleSCP() {
 		if err != nil {
 			preview.SetText(err.Error())
 		} else {
-			preview.SetText(command)
+			preview.SetText(formatSCPPreview(command, runtime.GOOS == windowsOS))
 		}
 	}
 	local.SetChangedFunc(func(string) { update() })

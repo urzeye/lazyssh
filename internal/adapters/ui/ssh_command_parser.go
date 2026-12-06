@@ -71,7 +71,7 @@ func ParseSSHCommand(text string) (domain.Server, error) {
 		}
 		for j := 1; j < len(arg); j++ {
 			flag := arg[j]
-			if strings.ContainsRune("pilJLRDobecmB", rune(flag)) {
+			if strings.ContainsRune("pilJLRDobecmBS", rune(flag)) {
 				value := arg[j+1:]
 				if value == "" {
 					i++
@@ -80,7 +80,7 @@ func ParseSSHCommand(text string) (domain.Server, error) {
 					}
 					value = args[i]
 				}
-				key := map[byte]string{'p': "Port", 'i': "IdentityFile", 'l': "User", 'J': "ProxyJump", 'L': "LocalForward", 'R': "RemoteForward", 'D': "DynamicForward", 'b': "BindAddress", 'B': "BindInterface", 'e': "EscapeChar", 'c': "Ciphers", 'm': "MACs"}[flag]
+				key := map[byte]string{'p': "Port", 'i': "IdentityFile", 'l': "User", 'J': "ProxyJump", 'L': "LocalForward", 'R': "RemoteForward", 'D': "DynamicForward", 'b': "BindAddress", 'B': "BindInterface", 'e': "EscapeChar", 'c': "Ciphers", 'm': "MACs", 'S': "ControlPath"}[flag]
 				if flag == 'o' {
 					pos := strings.IndexAny(value, "= \t")
 					if pos < 1 {
@@ -169,8 +169,17 @@ func applyPastedSSHFlag(server *domain.Server, flag byte) error {
 	}{
 		'A': {&server.ForwardAgent, sshYes}, 'a': {&server.ForwardAgent, sshNo},
 		'X': {&server.ForwardX11, sshYes}, 'x': {&server.ForwardX11, sshNo},
-		'C': {&server.Compression, sshYes}, '4': {&server.AddressFamily, "inet"}, '6': {&server.AddressFamily, "inet6"},
+		'C': {&server.Compression, sshYes}, 'g': {&server.GatewayPorts, sshYes},
+		'4': {&server.AddressFamily, "inet"}, '6': {&server.AddressFamily, "inet6"},
 		'T': {&server.RequestTTY, sshNo}, 'N': {&server.SessionType, sessionTypeNone}, 's': {&server.SessionType, sessionTypeSubsystem}, 'q': {&server.LogLevel, "QUIET"},
+	}
+	if flag == 'M' {
+		if server.ControlMaster == sshYes || server.ControlMaster == sshAsk {
+			server.ControlMaster = sshAsk
+		} else {
+			server.ControlMaster = sshYes
+		}
+		return nil
 	}
 	if flag == 't' {
 		if server.RequestTTY == sshYes || server.RequestTTY == sshForce {
@@ -274,6 +283,13 @@ func splitSSHCommandForPlatform(text string, windows bool) ([]string, error) {
 	if strings.ContainsAny(text, "\x00\r\n") {
 		return nil, fmt.Errorf("paste a single SSH command; use backslash continuation for multiple lines")
 	}
+	if windows {
+		return splitWindowsSSHCommand(text)
+	}
+	return splitUnixSSHCommand(text)
+}
+
+func splitUnixSSHCommand(text string) ([]string, error) {
 	var args []string
 	var token strings.Builder
 	var quote rune
@@ -288,7 +304,7 @@ func splitSSHCommandForPlatform(text string, windows bool) ([]string, error) {
 	}
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
-		if r == '\\' && quote != '\'' && !windows {
+		if r == '\\' && quote != '\'' {
 			if i+1 == len(runes) {
 				return nil, fmt.Errorf("unfinished escape in SSH command")
 			}
@@ -304,14 +320,82 @@ func splitSSHCommandForPlatform(text string, windows bool) ([]string, error) {
 			continue
 		}
 		if quote != 0 {
-			if windows && quote == '"' && r == '\\' && i+1 < len(runes) && runes[i+1] == '"' {
-				token.WriteRune('"')
-				i++
+			if r == quote {
+				quote = 0
+			} else {
+				token.WriteRune(r)
+			}
+			started = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			started = true
+			continue
+		}
+		if unicode.IsSpace(r) {
+			flush()
+			continue
+		}
+		if r == '#' && !started {
+			break
+		}
+		if strings.ContainsRune(";|&<>`", r) {
+			return nil, fmt.Errorf("shell operators are not supported in pasted SSH commands")
+		}
+		token.WriteRune(r)
+		started = true
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unclosed quote in SSH command")
+	}
+	flush()
+	return args, nil
+}
+
+func splitWindowsSSHCommand(text string) ([]string, error) {
+	var args []string
+	var token strings.Builder
+	var quote rune
+	started := false
+	runes := []rune(text)
+	flush := func() {
+		if started {
+			args = append(args, token.String())
+			token.Reset()
+			started = false
+		}
+	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote != 0 {
+			if quote == '"' && r == '\\' {
+				slashes := 0
+				for i+slashes < len(runes) && runes[i+slashes] == '\\' {
+					slashes++
+				}
+				if i+slashes < len(runes) && runes[i+slashes] == '"' {
+					for range slashes / 2 {
+						token.WriteRune('\\')
+					}
+					if slashes%2 == 1 {
+						token.WriteRune('"')
+					} else {
+						quote = 0
+					}
+					i += slashes
+					started = true
+					continue
+				}
+				for range slashes {
+					token.WriteRune('\\')
+				}
+				i += slashes - 1
 				started = true
 				continue
 			}
 			if r == quote {
-				if windows && quote == '\'' && i+1 < len(runes) && runes[i+1] == '\'' {
+				if quote == '\'' && i+1 < len(runes) && runes[i+1] == '\'' {
 					token.WriteRune(r)
 					i++
 					continue
