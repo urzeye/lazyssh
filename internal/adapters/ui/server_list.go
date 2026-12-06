@@ -15,7 +15,6 @@
 package ui
 
 import (
-	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
 	"github.com/rivo/tview"
 	"github.com/urzeye/lazyssh/internal/core/domain"
@@ -24,9 +23,10 @@ import (
 type ServerList struct {
 	*tview.List
 	servers           []domain.Server
+	isForwarding      func(alias string) bool
+	forwardingState   map[string]bool
 	onSelection       func(domain.Server)
 	onSelectionChange func(domain.Server)
-	onReturnToSearch  func()
 }
 
 func NewServerList() *ServerList {
@@ -54,37 +54,35 @@ func (sl *ServerList) build() {
 			sl.onSelectionChange(sl.servers[index])
 		}
 	})
+}
 
-	sl.List.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		//nolint:exhaustive // We only handle specific keys and pass through others
-		switch event.Key() {
-		case tcell.KeyLeft, tcell.KeyRight, tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyESC:
-			if sl.onReturnToSearch != nil {
-				sl.onReturnToSearch()
-			}
-			return nil
+func (sl *ServerList) maxAliasWidth() int {
+	maxWidth := 0
+	for _, s := range sl.servers {
+		if width := runewidth.StringWidth(s.Alias); width > maxWidth {
+			maxWidth = width
 		}
-		return event
-	})
+	}
+	return maxWidth
+}
+
+func (sl *ServerList) checkForwarding(alias string) bool {
+	return sl.isForwarding != nil && sl.isForwarding(alias)
 }
 
 func (sl *ServerList) UpdateServers(servers []domain.Server) {
 	selected, hadSelection := sl.GetSelectedServer()
 	selectedIndex := sl.List.GetCurrentItem()
 	sl.servers = servers
+	sl.forwardingState = make(map[string]bool, len(servers))
 	sl.List.Clear()
 
-	// Calculate the maximum alias width for alignment
-	maxAliasWidth := 0
-	for _, s := range servers {
-		width := runewidth.StringWidth(s.Alias)
-		if width > maxAliasWidth {
-			maxAliasWidth = width
-		}
-	}
+	maxAliasWidth := sl.maxAliasWidth()
 
 	for i := range servers {
-		primary, secondary := formatServerLine(servers[i], maxAliasWidth)
+		isFwd := sl.checkForwarding(servers[i].Alias)
+		sl.forwardingState[servers[i].Alias] = isFwd
+		primary, secondary := formatServerLine(servers[i], maxAliasWidth, isFwd)
 		idx := i
 		sl.List.AddItem(primary, secondary, 0, func() {
 			if sl.onSelection != nil {
@@ -136,6 +134,33 @@ func (sl *ServerList) SelectIndex(index int) bool {
 	return true
 }
 
+func (sl *ServerList) SyncForwardingIndicators() {
+	if sl.isForwarding == nil || len(sl.servers) == 0 {
+		return
+	}
+	if sl.forwardingState == nil {
+		sl.forwardingState = make(map[string]bool, len(sl.servers))
+	}
+	maxWidth := -1
+	for i, s := range sl.servers {
+		isFwd := sl.isForwarding(s.Alias)
+		if isFwd == sl.forwardingState[s.Alias] {
+			continue
+		}
+		if maxWidth < 0 {
+			maxWidth = sl.maxAliasWidth()
+		}
+		sl.forwardingState[s.Alias] = isFwd
+		primary, secondary := formatServerLine(s, maxWidth, isFwd)
+		sl.List.SetItemText(i, primary, secondary)
+	}
+}
+
+func (sl *ServerList) SetIsForwarding(fn func(alias string) bool) *ServerList {
+	sl.isForwarding = fn
+	return sl
+}
+
 func (sl *ServerList) OnSelection(fn func(server domain.Server)) *ServerList {
 	sl.onSelection = fn
 	return sl
@@ -143,10 +168,5 @@ func (sl *ServerList) OnSelection(fn func(server domain.Server)) *ServerList {
 
 func (sl *ServerList) OnSelectionChange(fn func(server domain.Server)) *ServerList {
 	sl.onSelectionChange = fn
-	return sl
-}
-
-func (sl *ServerList) OnReturnToSearch(fn func()) *ServerList {
-	sl.onReturnToSearch = fn
 	return sl
 }

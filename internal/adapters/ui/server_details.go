@@ -68,6 +68,9 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 	editableText := sshYes
 	if server.Readonly {
 		editableText = "no (read-only)"
+		if server.ReadonlyReason != "" {
+			editableText = fmt.Sprintf("no (read-only: %s)", server.ReadonlyReason)
+		}
 	}
 	serverKey := strings.Join(server.IdentityFiles, ", ")
 

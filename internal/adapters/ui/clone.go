@@ -53,6 +53,7 @@ func cloneServer(source domain.Server, servers []domain.Server) domain.Server {
 	clone.Aliases = nil
 	clone.SourceFile = ""
 	clone.Readonly = false
+	clone.ReadonlyReason = ""
 	clone.LastSeen = time.Time{}
 	clone.PinnedAt = time.Time{}
 	clone.SSHCount = 0

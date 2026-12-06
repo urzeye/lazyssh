@@ -109,8 +109,8 @@ func setupRealEditCloneTUI(t *testing.T, configContent string) (*tui, string) {
 	svc := services.NewServerService(logger, repo)
 
 	view := newTestTUI(svc)
-	view.stopActiveSessionsRefresh()
-	view.loadServerList("")
+	view.shutdown()
+	view.loadServerList()
 	view.app.SetRoot(view.root, true)
 	return view, configPath
 }

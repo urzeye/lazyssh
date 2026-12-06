@@ -62,13 +62,19 @@ func (as *ActiveSessions) SetSessions(sessions []domain.ActiveSession) {
 		return
 	}
 
-	lines := make([]string, 0, min(len(sessions), maxActiveSessionsShown)+1)
-	for index, session := range sessions {
-		if index >= maxActiveSessionsShown {
-			lines = append(lines, colorText(CurrentTheme.DimText, fmt.Sprintf("+%d more", len(sessions)-index)))
-			break
-		}
+	visible := len(sessions)
+	overflow := 0
+	if len(sessions) > maxActiveSessionsShown {
+		visible = maxActiveSessionsShown - 1
+		overflow = len(sessions) - visible
+	}
+
+	lines := make([]string, 0, min(len(sessions), maxActiveSessionsShown))
+	for _, session := range sessions[:visible] {
 		lines = append(lines, formatActiveSessionLine(session))
+	}
+	if overflow > 0 {
+		lines = append(lines, colorText(CurrentTheme.DimText, fmt.Sprintf("+%d more", overflow)))
 	}
 	as.SetText(strings.Join(lines, "\n"))
 }

@@ -22,9 +22,9 @@ import (
 )
 
 func TestCloneServerResetsMetadataAndCopiesSlices(t *testing.T) {
-	source := domain.Server{Alias: "prod", Aliases: []string{"prod", "other"}, Host: "192.0.2.1", User: "root", Port: 2222, Readonly: true, SourceFile: "external", LastSeen: time.Now(), PinnedAt: time.Now(), SSHCount: 4, IdentityFiles: []string{"key"}, Tags: []string{"prod"}, LocalForward: []string{"8080:localhost:80"}, ProxyJump: "jump", IPQoS: "lowdelay"}
+	source := domain.Server{Alias: "prod", Aliases: []string{"prod", "other"}, Host: "192.0.2.1", User: "root", Port: 2222, Readonly: true, ReadonlyReason: "split across multiple Host blocks", SourceFile: "external", LastSeen: time.Now(), PinnedAt: time.Now(), SSHCount: 4, IdentityFiles: []string{"key"}, Tags: []string{"prod"}, LocalForward: []string{"8080:localhost:80"}, ProxyJump: "jump", IPQoS: "lowdelay"}
 	clone := cloneServer(source, []domain.Server{{Aliases: []string{"prod_copy"}}})
-	if clone.Alias != "prod_copy_2" || clone.Readonly || clone.SourceFile != "" || !clone.LastSeen.IsZero() || !clone.PinnedAt.IsZero() || clone.SSHCount != 0 || len(clone.Aliases) != 0 {
+	if clone.Alias != "prod_copy_2" || clone.Readonly || clone.ReadonlyReason != "" || clone.SourceFile != "" || !clone.LastSeen.IsZero() || !clone.PinnedAt.IsZero() || clone.SSHCount != 0 || len(clone.Aliases) != 0 {
 		t.Fatalf("bad clone metadata: %+v", clone)
 	}
 	clone.Tags[0] = "dev"

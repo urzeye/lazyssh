@@ -22,6 +22,7 @@ import (
 type SearchBar struct {
 	*tview.InputField
 	onSearch   func(string)
+	onConfirm  func()
 	onEscape   func()
 	onNavigate func(direction int) // -1 for up, 1 for down
 }
@@ -52,7 +53,13 @@ func (s *SearchBar) build() {
 	})
 
 	s.InputField.SetDoneFunc(func(key tcell.Key) {
-		if key == tcell.KeyEsc || key == tcell.KeyEnter {
+		//nolint:exhaustive // Only Enter and Escape complete search input
+		switch key {
+		case tcell.KeyEnter:
+			if s.onConfirm != nil {
+				s.onConfirm()
+			}
+		case tcell.KeyEsc:
 			if s.onEscape != nil {
 				s.onEscape()
 			}
@@ -80,6 +87,11 @@ func (s *SearchBar) build() {
 
 func (s *SearchBar) OnSearch(fn func(string)) *SearchBar {
 	s.onSearch = fn
+	return s
+}
+
+func (s *SearchBar) OnConfirm(fn func()) *SearchBar {
+	s.onConfirm = fn
 	return s
 }
 

@@ -176,18 +176,24 @@ func TestFormatServerLine_ShowsOriginIcon(t *testing.T) {
 	mainLine, _ := formatServerLine(domain.Server{
 		Alias: "main",
 		Host:  "main.example.com",
-	}, 4)
+	}, 4, false)
 	if !strings.Contains(mainLine, "🏠") {
 		t.Fatalf("main config server line should contain house icon, got %q", mainLine)
+	}
+	if strings.Contains(mainLine, "Ⓕ") {
+		t.Fatalf("non-forwarding server line should not contain forwarding icon, got %q", mainLine)
 	}
 
 	includedLine, _ := formatServerLine(domain.Server{
 		Alias:    "included",
 		Host:     "10.0.0.1",
 		Readonly: true,
-	}, 8)
+	}, 8, true)
 	if !strings.Contains(includedLine, "🔗") {
 		t.Fatalf("included config server line should contain link icon, got %q", includedLine)
+	}
+	if !strings.Contains(includedLine, "Ⓕ") {
+		t.Fatalf("forwarding server line should contain forwarding icon, got %q", includedLine)
 	}
 }
 

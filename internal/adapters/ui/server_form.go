@@ -1971,15 +1971,9 @@ func (sf *ServerForm) handleSave() bool {
 						}())
 				}
 
-				// Use tview's built-in Modal
-				modal := tview.NewModal().
-					SetText(tview.Escape(errorMsg)).
-					AddButtons([]string{"OK"}).
-					SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-						sf.app.SetRoot(sf.Flex, true)
-					})
-
-				sf.app.SetRoot(modal, true)
+				showAppErrorModal(sf.app, errorMsg, "OK", func() {
+					sf.app.SetRoot(sf.Flex, true)
+				})
 			}
 		}
 		return false // Validation failed

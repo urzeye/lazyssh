@@ -26,9 +26,6 @@ import (
 	"github.com/urzeye/lazyssh/internal/core/domain"
 )
 
-// IsForwarding is an optional hook supplied by TUI to indicate active forwarding per alias.
-var IsForwarding func(alias string) bool
-
 // SSH config value constants
 const (
 	sshYes   = "yes"
@@ -88,11 +85,10 @@ func originIcon(server domain.Server) string {
 	return "🏠"
 }
 
-func formatServerLine(s domain.Server, maxAliasWidth int) (primary, secondary string) {
+func formatServerLine(s domain.Server, maxAliasWidth int, isFwd bool) (primary, secondary string) {
 	icon := cellPad(pinnedIcon(s.PinnedAt), 2)
 	// forwarding column after Host/IP
 	fGlyph := ""
-	isFwd := IsForwarding != nil && IsForwarding(s.Alias)
 	if isFwd {
 		fGlyph = "Ⓕ"
 	}

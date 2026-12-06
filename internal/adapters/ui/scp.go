@@ -176,14 +176,14 @@ func (t *tui) handleSCP() {
 	form.AddFormItem(local).AddFormItem(remote)
 	form.AddCheckbox("Directory (recursive):", false, func(checked bool) { recursive = checked; update() })
 	form.AddCheckbox("Legacy SCP (-O):", false, func(checked bool) { legacy = checked; update() })
+	layout := layoutForSCP(form, preview)
 	form.AddButton("Copy command", func() {
 		command, err := build()
 		if err == nil {
 			err = clipboard.WriteAll(command)
 		}
 		if err != nil {
-			modal := tview.NewModal().SetText(tview.Escape(err.Error())).AddButtons([]string{"Close"}).SetDoneFunc(func(_ int, _ string) { t.app.SetRoot(layoutForSCP(form, preview), true) })
-			t.app.SetRoot(modal, true)
+			t.showErrorModal(err.Error(), layout)
 			return
 		}
 		t.returnToMain()
@@ -191,7 +191,7 @@ func (t *tui) handleSCP() {
 	})
 	form.AddButton("Cancel", t.returnToMain).SetCancelFunc(t.returnToMain)
 	update()
-	t.app.SetRoot(layoutForSCP(form, preview), true)
+	t.app.SetRoot(layout, true)
 }
 
 func layoutForSCP(form *tview.Form, preview *tview.TextView) *tview.Flex {
