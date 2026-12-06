@@ -190,3 +190,54 @@ func TestFormatServerLine_ShowsOriginIcon(t *testing.T) {
 		t.Fatalf("included config server line should contain link icon, got %q", includedLine)
 	}
 }
+
+func TestBuildSSHCommand_UserWithoutHostUsesAlias(t *testing.T) {
+	cmd := BuildSSHCommand(domain.Server{
+		Alias: "prod.example.com",
+		User:  "deploy",
+	})
+	if cmd != "ssh deploy@prod.example.com" {
+		t.Fatalf("BuildSSHCommand() = %q, want %q", cmd, "ssh deploy@prod.example.com")
+	}
+}
+
+func TestBuildSSHCommand_QuotesAlgorithmWildcardsAndPrefixes(t *testing.T) {
+	cmd := BuildSSHCommand(domain.Server{
+		Alias:                       "algo",
+		Host:                        "10.0.0.1",
+		PubkeyAcceptedAlgorithms:    "^ssh-ed25519",
+		HostbasedAcceptedAlgorithms: "-*sha1*",
+		HostKeyAlgorithms:           "+ssh-rsa,*ecdsa*",
+		MACs:                        "-*md5*",
+		Ciphers:                     "-*cbc*",
+		KexAlgorithms:               "^sntrup761x25519-sha512",
+	})
+
+	for _, want := range []string{
+		"-o 'PubkeyAcceptedAlgorithms=^ssh-ed25519'",
+		"-o 'HostbasedAcceptedAlgorithms=-*sha1*'",
+		"-o 'HostKeyAlgorithms=+ssh-rsa,*ecdsa*'",
+		"-m '-*md5*'",
+		"-c '-*cbc*'",
+		"-o 'KexAlgorithms=^sntrup761x25519-sha512'",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("BuildSSHCommand() missing %q in %q", want, cmd)
+		}
+	}
+}
+
+func TestBuildSSHCommand_PreservesForwardX11TrustedNo(t *testing.T) {
+	cmd := BuildSSHCommand(domain.Server{
+		Alias:             "x11",
+		Host:              "10.0.0.1",
+		ForwardX11:        "yes",
+		ForwardX11Trusted: "no",
+	})
+	if !strings.Contains(cmd, " -X ") || !strings.Contains(cmd, "-o ForwardX11Trusted=no") {
+		t.Fatalf("BuildSSHCommand() = %q, want -X and -o ForwardX11Trusted=no", cmd)
+	}
+	if strings.Contains(cmd, " -Y ") {
+		t.Fatalf("BuildSSHCommand() should not emit -Y when ForwardX11Trusted=no: %q", cmd)
+	}
+}

@@ -16,6 +16,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/rivo/tview"
@@ -26,6 +27,7 @@ const maxActiveSessionsShown = 4
 
 type ActiveSessions struct {
 	*tview.TextView
+	sessions []domain.ActiveSession
 }
 
 func NewActiveSessions() *ActiveSessions {
@@ -48,7 +50,12 @@ func (as *ActiveSessions) build() {
 	as.SetSessions(nil)
 }
 
+func (as *ActiveSessions) Sessions() []domain.ActiveSession {
+	return slices.Clone(as.sessions)
+}
+
 func (as *ActiveSessions) SetSessions(sessions []domain.ActiveSession) {
+	as.sessions = slices.Clone(sessions)
 	as.SetTitle(fmt.Sprintf(" Active Sessions: %d ", len(sessions)))
 	if len(sessions) == 0 {
 		as.SetText(colorText(CurrentTheme.DimText, "No active SSH sessions"))

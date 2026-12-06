@@ -15,77 +15,17 @@
 package ui
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/atotto/clipboard"
 	"github.com/rivo/tview"
 )
 
 const windowsOS = "windows"
-
-type SCPProtocol int
-
-const (
-	SCPOverSFTP SCPProtocol = iota
-	SCPLegacy
-)
-
-var (
-	scpUsageFlags    = regexp.MustCompile(`\[-([A-Za-z0-9]+)\]`)
-	remoteHomePrefix = regexp.MustCompile(`^~[A-Za-z0-9_.-]*(/|$)`)
-)
-
-func detectSCPProtocol() (SCPProtocol, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, "scp", "-h").CombinedOutput()
-	if ctx.Err() != nil {
-		return 0, fmt.Errorf("inspect scp: %w", ctx.Err())
-	}
-	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
-		return 0, fmt.Errorf("inspect scp: %w", err)
-	}
-	return scpProtocolFromUsage(string(output))
-}
-
-func scpProtocolFromUsage(usage string) (SCPProtocol, error) {
-	matches := scpUsageFlags.FindAllStringSubmatch(usage, -1)
-	if len(matches) == 0 {
-		return 0, fmt.Errorf("could not determine supported scp protocol from its usage output")
-	}
-	for _, match := range matches {
-		if len(match) == 2 && strings.ContainsRune(match[1], 's') {
-			return SCPOverSFTP, nil
-		}
-	}
-	return SCPLegacy, nil
-}
-
-func quoteLegacyRemotePath(value string) string {
-	// Both the remote shell and SCP's local fnmatch check consume backslash
-	// escapes. Shell quotes survive in the local check and reject valid files.
-	prefix := remoteHomePrefix.FindString(value)
-	value = strings.TrimPrefix(value, prefix)
-	var escaped strings.Builder
-	escaped.WriteString(prefix)
-	for _, ch := range value {
-		if strings.ContainsRune(" \t\\\"'`$&;|<>(){}[]*?!#~", ch) {
-			escaped.WriteByte('\\')
-		}
-		escaped.WriteRune(ch)
-	}
-	return escaped.String()
-}
 
 func shellQuote(value string) string {
 	if runtime.GOOS == windowsOS {
@@ -94,7 +34,77 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-func BuildSCPCommand(alias, configPath, localPath, remotePath string, upload, recursive bool, protocol SCPProtocol) (string, error) {
+func quoteWindowsDouble(value string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for _, ch := range value {
+		switch ch {
+		case '\\':
+			slashes++
+		case '"':
+			b.WriteString(strings.Repeat("\\", 2*slashes+1))
+			b.WriteByte('"')
+			slashes = 0
+		default:
+			if slashes > 0 {
+				b.WriteString(strings.Repeat("\\", slashes))
+				slashes = 0
+			}
+			b.WriteRune(ch)
+		}
+	}
+	if slashes > 0 {
+		b.WriteString(strings.Repeat("\\", 2*slashes))
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func quoteSCPArg(value string, windows bool) string {
+	if !needsShellQuoting(value) {
+		return value
+	}
+	if windows {
+		return quoteWindowsDouble(value)
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func formatSCPCommand(args []string, windows bool) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, "scp")
+	for _, arg := range args {
+		parts = append(parts, quoteSCPArg(arg, windows))
+	}
+	return strings.Join(parts, " ")
+}
+
+func expandLocalHome(localPath string) (string, error) {
+	if localPath != "~" && !strings.HasPrefix(localPath, "~/") && !strings.HasPrefix(localPath, `~\`) {
+		return localPath, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if localPath == "~" {
+		return home, nil
+	}
+	trailingSep := localPath[len(localPath)-1]
+	hasTrailingSep := trailingSep == '/' || trailingSep == '\\'
+	expanded := filepath.Join(home, localPath[2:])
+	if hasTrailingSep && !strings.HasSuffix(expanded, "/") && !strings.HasSuffix(expanded, `\`) {
+		expanded += string(trailingSep)
+	}
+	return expanded, nil
+}
+
+func BuildSCPCommand(alias, configPath, localPath, remotePath string, upload, recursive, legacy bool) (string, error) {
+	return buildSCPCommandForPlatform(alias, configPath, localPath, remotePath, upload, recursive, legacy, runtime.GOOS == windowsOS)
+}
+
+func buildSCPCommandForPlatform(alias, configPath, localPath, remotePath string, upload, recursive, legacy, windows bool) (string, error) {
 	for _, field := range []struct{ name, value string }{{"alias", alias}, {"SSH config", configPath}, {"local path", localPath}, {"remote path", remotePath}} {
 		if strings.TrimSpace(field.value) == "" || strings.ContainsAny(field.value, "\x00\r\n") {
 			return "", fmt.Errorf("%s must be nonempty and contain no line breaks", field.name)
@@ -103,38 +113,26 @@ func BuildSCPCommand(alias, configPath, localPath, remotePath string, upload, re
 	if strings.HasPrefix(alias, "-") || strings.ContainsAny(alias, ":@") {
 		return "", fmt.Errorf("SCP requires a configured host alias")
 	}
-	if localPath == "~" || strings.HasPrefix(localPath, "~/") || strings.HasPrefix(localPath, "~\\") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if localPath == "~" {
-			localPath = home
-		} else {
-			localPath = filepath.Join(home, localPath[2:])
-		}
+	expandedLocal, err := expandLocalHome(localPath)
+	if err != nil {
+		return "", err
 	}
+	localPath = expandedLocal
 	// A relative local filename containing ':' otherwise looks like a remote target.
-	if runtime.GOOS != windowsOS &&
+	if !windows &&
 		!strings.HasPrefix(localPath, "/") &&
 		!strings.HasPrefix(localPath, "./") &&
 		!strings.HasPrefix(localPath, "../") &&
 		strings.Contains(localPath, ":") {
 		localPath = "./" + localPath
 	}
-	if runtime.GOOS == windowsOS {
-		// Both native OpenSSH and MSYS accept drive paths with forward slashes.
-		// This also avoids MSYS's special backslash rules for DOS paths.
-		configPath, localPath = filepath.ToSlash(configPath), filepath.ToSlash(localPath)
+	if windows {
+		configPath = strings.ReplaceAll(filepath.ToSlash(configPath), `\`, "/")
+		localPath = strings.ReplaceAll(filepath.ToSlash(localPath), `\`, "/")
 	}
-	var args []string
-	switch protocol {
-	case SCPOverSFTP:
-		args = append(args, "-s")
-	case SCPLegacy:
-		remotePath = quoteLegacyRemotePath(remotePath)
-	default:
-		return "", fmt.Errorf("unsupported SCP protocol")
+	args := make([]string, 0, 7)
+	if legacy {
+		args = append(args, "-O")
 	}
 	args = append(args, "-F", configPath)
 	if recursive {
@@ -147,7 +145,7 @@ func BuildSCPCommand(alias, configPath, localPath, remotePath string, upload, re
 	} else {
 		args = append(args, remote, local)
 	}
-	return formatNativeCommand("scp", args), nil
+	return formatSCPCommand(args, windows), nil
 }
 
 func (t *tui) handleSCP() {
@@ -155,19 +153,14 @@ func (t *tui) handleSCP() {
 	if !ok {
 		return
 	}
-	protocol, err := detectSCPProtocol()
-	if err != nil {
-		t.showActionError("Inspect SCP client", err)
-		return
-	}
 	form := tview.NewForm()
 	form.SetBorder(true).SetTitle(" SCP command ")
 	local := tview.NewInputField().SetLabel("Local path:").SetFieldWidth(50)
 	remote := tview.NewInputField().SetLabel("Remote path:").SetText(".").SetFieldWidth(50)
-	upload, recursive := true, false
+	upload, recursive, legacy := true, false, false
 	preview := tview.NewTextView().SetWrap(true)
 	build := func() (string, error) {
-		return BuildSCPCommand(server.Alias, t.serverService.GetConfigFile(), local.GetText(), remote.GetText(), upload, recursive, protocol)
+		return BuildSCPCommand(server.Alias, t.serverService.GetConfigFile(), local.GetText(), remote.GetText(), upload, recursive, legacy)
 	}
 	update := func() {
 		command, err := build()
@@ -182,6 +175,7 @@ func (t *tui) handleSCP() {
 	form.AddDropDown("Direction:", []string{"Upload", "Download"}, 0, func(_ string, index int) { upload = index == 0; update() })
 	form.AddFormItem(local).AddFormItem(remote)
 	form.AddCheckbox("Directory (recursive):", false, func(checked bool) { recursive = checked; update() })
+	form.AddCheckbox("Legacy SCP (-O):", false, func(checked bool) { legacy = checked; update() })
 	form.AddButton("Copy command", func() {
 		command, err := build()
 		if err == nil {

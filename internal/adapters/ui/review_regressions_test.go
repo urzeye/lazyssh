@@ -15,8 +15,6 @@
 package ui
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -219,6 +217,11 @@ func TestServerFormHelpSeparatorMatchesRenderedPanelWidth(t *testing.T) {
 }
 
 func TestServerFormPreservesUnavailableBindInterfaceAndZeroPort(t *testing.T) {
+	blank := NewServerForm(ServerFormAdd, nil).SetVersionInfo("test", "test")
+	if got := blank.getFormData().Port; got != "" {
+		t.Fatalf("new server form Port = %q, want empty", got)
+	}
+
 	seed := domain.Server{
 		Alias:         "vpn-host",
 		Host:          "10.8.0.1",
@@ -230,17 +233,17 @@ func TestServerFormPreservesUnavailableBindInterfaceAndZeroPort(t *testing.T) {
 	if data.BindInterface != "wg-unavailable99" {
 		t.Fatalf("BindInterface = %q, want wg-unavailable99", data.BindInterface)
 	}
-	if data.Port == "0" {
-		t.Fatal("zero Port prefilled invalid '0'")
+	if data.Port != "" {
+		t.Fatalf("zero Port prefilled %q, want empty", data.Port)
 	}
 	var saved domain.Server
 	form.OnSave(func(s domain.Server, _ *domain.Server) { saved = s })
-	if !form.handleSave() || saved.BindInterface != "wg-unavailable99" || saved.Port != 22 {
-		t.Fatalf("save lost BindInterface or normalized port wrongly: %+v", saved)
+	if !form.handleSave() || saved.BindInterface != "wg-unavailable99" || saved.Port != 0 {
+		t.Fatalf("save lost BindInterface or forced port: %+v", saved)
 	}
 }
 
-func TestValidationIPv6ForwardsNumericIPQoSAndTildePaths(t *testing.T) {
+func TestValidationIPv6ForwardsNumericIPQoSAndPathSyntax(t *testing.T) {
 	for _, valid := range []string{
 		"[::1]:8080:localhost:80",
 		"8080:[2001:db8::1]:80",
@@ -269,22 +272,11 @@ func TestValidationIPv6ForwardsNumericIPQoSAndTildePaths(t *testing.T) {
 	if err := validateHost("bad_host.local"); err == nil {
 		t.Error("validateHost accepted underscore inconsistent with service validation")
 	}
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	sshDir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(sshDir, 0o700); err != nil {
-		t.Fatal(err)
+	if err := validateKeyPaths(`~\.ssh\id_%h, none`); err != nil {
+		t.Errorf("validateKeyPaths rejected cross-machine/token path: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(sshDir, "id_test"), []byte("k"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if exists, _, isDir := validateFilePath("~nonexistent"); exists || isDir {
-		t.Fatalf("~nonexistent should not resolve to home dir: exists=%v isDir=%v", exists, isDir)
-	}
-	if exists, accessible, isDir := validateFilePath(`~\.ssh\id_test`); !exists || !accessible || isDir {
-		t.Fatalf(`~\.ssh\id_test failed validation: exists=%v accessible=%v isDir=%v`, exists, accessible, isDir)
+	if err := validateKnownHostsFiles("none"); err != nil {
+		t.Errorf("validateKnownHostsFiles rejected none: %v", err)
 	}
 }
 
@@ -443,12 +435,5 @@ func TestParseSSHCommandDeprecatedAliasesAndWindowsQuotes(t *testing.T) {
 	}
 	if len(args) != 4 || args[2] != `RemoteCommand=echo "hi"` {
 		t.Fatalf("unexpected Windows args: %q", args)
-	}
-}
-
-func TestSCPProtocolUsageMultipleFlagGroups(t *testing.T) {
-	proto, err := scpProtocolFromUsage("usage: scp [-346ABCpqrTv] [-s] [-F ssh_config] source ... target")
-	if err != nil || proto != SCPOverSFTP {
-		t.Fatalf("scpProtocolFromUsage = %v, %v; want SCPOverSFTP", proto, err)
 	}
 }

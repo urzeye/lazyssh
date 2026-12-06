@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/rivo/tview"
+	"github.com/urzeye/lazyssh/internal/core/domain"
 	"github.com/urzeye/lazyssh/internal/core/ports"
 )
 
@@ -64,8 +65,11 @@ type tui struct {
 	searchVisible bool
 
 	activeSessionsRefreshStop chan struct{}
+	activeSessionsInProgress  atomic.Bool
 	refreshInProgress         atomic.Bool
+	stopped                   atomic.Bool
 	statusSeq                 atomic.Uint64
+	waitAfterSessionError     func(label string, err error)
 }
 
 type mainUIState struct {
@@ -74,6 +78,7 @@ type mainUIState struct {
 	selectedIndex int
 	searchVisible bool
 	focus         string
+	sessions      []domain.ActiveSession
 }
 
 const (
@@ -207,7 +212,7 @@ func (t *tui) loadInitialData() {
 	} else {
 		t.loadServerList("")
 	}
-	t.loadActiveSessions()
+	go t.refreshActiveSessionsFromBackground()
 }
 
 func (t *tui) loadServerList(query string) {
@@ -225,18 +230,6 @@ func (t *tui) loadServerList(query string) {
 	}
 	t.updateListTitle()
 	t.serverList.UpdateServers(servers)
-}
-
-func (t *tui) loadActiveSessions() {
-	if t.sessions == nil {
-		return
-	}
-	sessions, err := t.serverService.ListActiveSessions()
-	if err != nil {
-		t.sessions.SetText(colorText(CurrentTheme.Error, "Failed to load active sessions"))
-		return
-	}
-	t.sessions.SetSessions(sessions)
 }
 
 func (t *tui) startActiveSessionsRefresh() {
@@ -263,6 +256,7 @@ func (t *tui) startActiveSessionsRefresh() {
 }
 
 func (t *tui) stopActiveSessionsRefresh() {
+	t.stopped.Store(true)
 	if t.activeSessionsRefreshStop == nil {
 		return
 	}
@@ -271,13 +265,21 @@ func (t *tui) stopActiveSessionsRefresh() {
 }
 
 func (t *tui) refreshActiveSessionsFromBackground() {
+	if t.app == nil || t.serverService == nil || t.stopped.Load() {
+		return
+	}
+	if !t.activeSessionsInProgress.CompareAndSwap(false, true) {
+		return
+	}
+	defer t.activeSessionsInProgress.Store(false)
+
 	sessions, err := t.serverService.ListActiveSessions()
-	if t.app == nil {
+	if t.stopped.Load() {
 		return
 	}
 
 	t.app.QueueUpdateDraw(func() {
-		if t.sessions == nil {
+		if t.stopped.Load() || t.sessions == nil {
 			return
 		}
 		if err != nil {
@@ -334,6 +336,9 @@ func (t *tui) captureMainUIState() mainUIState {
 			state.selectedAlias = server.Alias
 		}
 	}
+	if t.sessions != nil {
+		state.sessions = t.sessions.Sessions()
+	}
 	state.searchVisible = t.searchVisible
 
 	if t.app != nil {
@@ -360,7 +365,9 @@ func (t *tui) restoreMainUIState(state mainUIState) {
 	}
 
 	t.loadServerList(state.query)
-	t.loadActiveSessions()
+	if t.sessions != nil {
+		t.sessions.SetSessions(state.sessions)
+	}
 	t.restoreSelectedServer(state)
 	t.restoreFocus(state)
 }

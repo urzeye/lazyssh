@@ -20,8 +20,8 @@
 ## Features
 
 ### Multi-file SSH Config & Dotfiles Support
-- **Recursive `Include` parsing**: Reads full OpenSSH `Include` hierarchies (including `~`, relative paths, and globs such as `~/.ssh/config.d/*.conf` or OrbStack/Colima configs) in OpenSSH evaluation order, and safely skips `Match` blocks.
-- **Effective config resolution**: Displays the effective parameters a host inherits from `Host *` and wildcard patterns (e.g. `Host lab-*`), matching OpenSSH first-match rules.
+- **Recursive `Include` parsing**: Reads full OpenSSH `Include` hierarchies (including `~`, relative paths resolved against `~/.ssh` per OpenSSH rules, and globs such as `~/.ssh/config.d/*.conf` or OrbStack/Colima configs) in OpenSSH evaluation order, and safely skips `Match` blocks.
+- **Effective config resolution**: Displays the effective parameters a host inherits from `Host *` and wildcard patterns (e.g. `Host lab-*`), matching OpenSSH first-match rules, while editing and cloning read only the host's own explicit directives without baking inherited `Host *` defaults into the host block.
 - **Managed mode (`--managed-mode`)**: Reads the full config tree from your root config while writing all additions, edits, and deletions only to a dedicated local file (default `~/.ssh/config.local`), leaving version-controlled dotfiles untouched.
 - **Origin indicators & read-only protection**: Writable hosts are marked with `🏠`; read-only hosts (from included/unmanaged files or `--ssh-config-readonly`) are marked with `🔗` and protected against edits and deletion.
 - **Safe config writes**:
@@ -35,7 +35,7 @@
 ### Terminal Workflow
 - **Fuzzy search & quick focus**: Search across alias, hostname/IP, user, and tags with relevance ranking. Jump directly to Search (`0` / `/`), Server List (`1`), or Details (`2`), and scroll with `j`/`k`.
 - **Direct SSH, SFTP & SCP helpers**:
-  - `Enter` launches the system `ssh` client and keeps error diagnostics if the connection fails.
+  - `Enter` launches the system `ssh` client directly with native terminal output and pauses for Enter on connection failures so you can read stderr before returning to the TUI.
   - `F` launches the system `sftp` client for the selected host using the active `-F` root config.
   - `P` opens an interactive SCP upload/download command builder with live preview and clipboard copy.
   - `c` copies a standalone `ssh` command; `h` copies the host address (`HostName`/IP, falling back to alias).
@@ -194,8 +194,8 @@ In this mode:
 
 ## Import, SCP & SFTP Notes
 
-- **Paste SSH command (`v`)**: Parses the clipboard locally without executing shell expansions or commands. Supports common OpenSSH flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs. Explicitly rejects unsupported flags (including `-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands have literal `%` signs escaped so OpenSSH does not expand them as config tokens; `-o RemoteCommand=...` keeps template tokens as-is. Saving `SessionType` (including imported `-N`/`-s`) probes the installed `ssh` client offline first and requires OpenSSH 8.7+.
-- **SCP command helper (`P`)**: Generates a ready-to-copy command preserving the selected alias and root `-F` config path; it does not start a transfer automatically. Inspects the local `scp` binary once to use `-s` (SFTP mode) when supported, or safely escaped remote paths on legacy clients. Local `~` expands locally while remote `~` is preserved for the server. Available in read-only mode.
+- **Paste SSH command (`v`)**: Parses the clipboard locally without executing shell expansions or commands. Supports common OpenSSH flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs. Explicitly rejects unsupported flags (including `-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands have literal `%` signs escaped so OpenSSH does not expand them as config tokens; `-o RemoteCommand=...` keeps template tokens as-is.
+- **SCP command helper (`P`)**: Generates a ready-to-copy `scp -F <config> [-r] -- <src> <dst>` command preserving the selected alias and root `-F` config path; it does not start a transfer automatically. Includes an optional `Legacy SCP (-O)` toggle for older servers without SFTP. Local `~` expands locally (preserving trailing slashes) while remote `~` is kept for the server. Available in read-only mode.
 - **System SFTP (`F`)**: Runs `sftp -F <config> -- <alias>` and returns to lazyssh when finished. Available in read-only mode.
 
 ---

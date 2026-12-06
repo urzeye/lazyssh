@@ -1175,11 +1175,11 @@ func (sf *ServerForm) getDefaultValues() ServerFormData {
 	// For new servers, use empty values instead of SSH defaults
 	// SSH defaults will be applied by the SSH client if values are not specified
 	return ServerFormData{
-		Alias: "",   // Explicitly empty for new servers
-		Host:  "",   // Explicitly empty for new servers
-		User:  "",   // Empty for new servers (SSH will use current username)
-		Port:  "22", // Keep port 22 as it's the standard SSH port
-		Key:   "",   // Empty for new servers (SSH will try default keys)
+		Alias: "", // Explicitly empty for new servers
+		Host:  "", // Explicitly empty for new servers
+		User:  "", // Empty for new servers (SSH will use current username)
+		Port:  "", // Empty for new servers (inherit SSH/Host * default)
+		Key:   "", // Empty for new servers (SSH will try default keys)
 		Tags:  "",
 
 		// All other fields should be empty for new servers
@@ -2194,7 +2194,7 @@ func (sf *ServerForm) slicesEqual(a, b reflect.Value) bool {
 }
 
 func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
-	port := 22
+	port := 0
 	if data.Port != "" {
 		if n, err := strconv.Atoi(data.Port); err == nil && n > 0 {
 			port = n

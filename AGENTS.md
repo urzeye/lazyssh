@@ -53,21 +53,19 @@ internal/
     domain/server.go                        # Pure domain models: Server, ActiveSession
     ports/                                  # Interfaces: ServerRepository, ServerService
     services/
-      server_service.go                     # Fuzzy ranking, core validation, ssh/sftp execution, port-forward lifecycle, Ping
-      ssh_session.go                        # Interactive command runner with bounded stderr tail & WaitDelay
+      server_service.go                     # Fuzzy ranking, core validation, native ssh/sftp execution, port-forward lifecycle, Ping
       active_sessions.go                    # SSH client process parsing & formatting
       active_sessions_{linux,unix,windows}.go # OS-specific process listing (/proc, ps, PowerShell CIM)
       sysprocattr_{unix,windows}.go         # OS-specific background process detachment (Setsid on Unix)
   adapters/
     data/ssh_config_file/
-      ssh_config_file_repo.go               # Repository CRUD, read-only & managed-mode guards
-      include.go                            # Recursive Include flattening, OpenSSH evaluation order, cycle/depth limits
+      ssh_config_file_repo.go               # Repository CRUD, host-local GetHostConfig, read-only & managed-mode guards
+      include.go                            # Recursive Include flattening (relative paths under ~/.ssh), OpenSSH evaluation order, cycle/depth limits
       config_io.go                          # Deferred Include decode, negated pattern restoration, atomic symlink-safe save
       crud.go                               # Host insertion before wildcards, Match-safe node updates, forward format conversion
-      mapper.go                             # Effective single/multi-value resolution & KV-to-domain mapping
+      mapper.go                             # Effective single/multi-value resolution & host-local KV-to-domain mapping
       metadata_manager.go                   # ~/.lazyssh/metadata.json (tags, pins, ssh_count, last_seen)
       backup.go                             # One-time .original.backup + rolling 10 timestamped backups
-      capabilities.go                       # Offline OpenSSH SessionType capability probe
       file_system.go                        # FileSystem abstraction for deterministic testing
     ui/
       tui.go                                # App lifecycle, layout, theme/sort init, 10s active-sessions ticker, UI state save/restore
@@ -75,7 +73,7 @@ internal/
       server_form.go                        # 5-tab host editor (Basic, Connection, Forwarding, Authentication, Advanced)
       defaults.go / field_help.go / validation.go # Centralized SSH defaults, placeholders, help panel docs, field validators
       ssh_command_parser.go                 # Safe, non-executing parser for pasted `ssh` commands & ssh:// URIs
-      scp.go / native_command.go            # SCP protocol detection (-s vs legacy), remote path escaping, POSIX/Windows command formatting
+      scp.go                                # Cross-platform SCP command builder (optional -O legacy flag) with live preview & clipboard copy
       server_list.go / server_details.go / active_sessions.go / search_bar.go / header.go / hint_bar.go / status_bar.go
       clone.go / sort.go / theme.go / settings.go / utils.go / network_interfaces.go / const.go
   logger/logger.go                          # Zap SugaredLogger writing to ~/.lazyssh/lazyssh.log
@@ -89,7 +87,7 @@ internal/
 ## Core Invariants & Gotchas
 
 ### 1. OpenSSH Config Parsing, Resolution & Safe Writes (`internal/adapters/data/ssh_config_file`)
-- **Always decode through `decodeConfig` (`config_io.go`)**: It temporarily rewrites `Include` keys (`__lazyssh_include_` prefix) before calling `ssh_config.Decode` so the upstream library does not eagerly glob/read files (which breaks on directories, deep cycles, or conditional `Match` includes), then restores keys and lets `flattenConfig` (`include.go`) expand includes in OpenSSH evaluation order (up to `maxIncludeDepth = 16`, with cycle detection).
+- **Always decode through `decodeConfig` (`config_io.go`)**: It temporarily rewrites `Include` keys (`__lazyssh_include_` prefix) before calling `ssh_config.Decode` so the upstream library does not eagerly glob/read files (which breaks on directories, deep cycles, or conditional `Match` includes), then restores keys and lets `flattenConfig` (`include.go`) expand includes in OpenSSH evaluation order (up to `maxIncludeDepth = 16`, with cycle detection). Relative `Include` paths resolve against `~/.ssh` (matching OpenSSH `ssh -F`), falling back to the main config directory only if `os.UserHomeDir()` fails.
 - **Preserve negated host patterns**: `ssh_config.Decode` strips `!` from `Pattern.Str`; `decodeConfig` restores leading `!` so round-trip saves do not corrupt `Host !foo` blocks.
 - **Respect `Match` boundaries on every write**: `ssh_config` attaches `Match` directives to the preceding `Host`'s `Nodes` slice. All host node edits, insertions, removals, and host deletions (`crud.go`) must respect `matchBoundaryIndex` and preserve trailing `Match` sections. On reads (`include.go`), unconditional `Match all` resumes global scope while conditional `Match` blocks are safely skipped.
 - **Preserve OpenSSH first-match precedence**:
@@ -101,22 +99,22 @@ internal/
   - `GetConfigFile()` always returns `readConfigPath` (the root config passed to `ssh`/`sftp`/`scp` via `-F`).
   - In managed mode, only hosts defined in `writeConfigPath` are writable (`Readonly == false`); earlier read-only included definitions must not shadow writable ownership, while effective values still resolve in full OpenSSH order.
   - `UpdateTags` and `SetPinned` write **only** to `metadata.json` and must never rewrite SSH config files. `UpdateTags` enforces read-only restrictions; `SetPinned` remains allowed in read-only mode.
-- **Offline `SessionType` probe (`capabilities.go`)**: Saving a non-empty `SessionType` (`none`, `subsystem`, `default`) must run `ssh -G -F <empty-temp-file> -o SessionType=<val> lazyssh-capability.invalid` before mutating config or metadata. Never read the user's real SSH config or initiate network I/O during this probe.
+- **Separate effective display from host-local edits**: `ListServers` resolves the full inherited OpenSSH effective view for display, while Edit/Clone reads only the host block's own explicit directives (via `GetHostConfig`) so inherited `Host *` defaults and multi-value options are never baked into individual host blocks.
 
 ### 2. System OpenSSH Execution, Import Parser & SCP
 - **No credential storage & no shell execution**: Invoke `ssh`/`sftp` directly via `exec.Command` with `--` before the host alias. Never execute clipboard text; `ParseSSHCommand` must remain a pure lexical parser that rejects shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), unsupported flags (including `-F`), and URI passwords.
-- **Interactive session diagnostics & exit codes**: `runInteractiveSSH` (`ssh_session.go`) tees stderr to a bounded 16 KiB `diagnosticTail` and sets `cmd.WaitDelay = 2s` so lingering proxy children holding stderr pipes cannot hang exit. Direct CLI `-c` preserves the underlying `*exec.ExitError` exit code and suppresses duplicate stderr printing when `StderrAlreadyPrinted()` is true.
+- **Interactive session diagnostics & exit codes**: `SSH`/`SFTP`/`SSHWithArgs` attach `os.Stdin`, `os.Stdout`, and `os.Stderr` directly to the child process (no stderr pipe or `WaitDelay`). Following `ssh(1)`, only launch errors or exit code `255` count as SSH connection failures (skipping `RecordSSH`); remote command exit codes `1..254` return directly to the TUI without pausing. On SSH connection failure or any SFTP error (unless `--exit-after-session` is set), the TUI prints a brief notice to stderr and waits for Enter inside `t.app.Suspend` before resuming the alternate screen. Direct CLI `-c` propagates `*exec.ExitError` exit codes directly without printing duplicate stderr.
 - **`RemoteCommand` percent-escaping boundary**:
   - Positional remote commands parsed by `ParseSSHCommand` escape literal `%` to `%%` (because CLI commands bypass OpenSSH config token expansion).
   - Explicit `-o RemoteCommand=...` retains OpenSSH `%` templates as-is.
   - `BuildSSHCommand` (`utils.go`) always emits `RemoteCommand` via `-o 'RemoteCommand=...'` so copy -> reimport round trips remain lossless.
-- **SCP protocol & cross-platform quoting (`scp.go`, `native_command.go`)**:
-  - Inspect local `scp -h` once when opening the SCP helper: use `-s` (SFTP mode) when supported, or `quoteLegacyRemotePath` (backslash escaping, not shell quotes, to stay compatible with legacy `scp`'s local `fnmatch` check).
-  - Expand local `~` locally; keep remote `~` unexpanded for the remote server.
-  - On Windows, `formatNativeCommand` wraps invocations via PowerShell `ProcessStartInfo` + `quoteWindowsArgument` to stay independent of PowerShell 5.1/7 native argument passing modes.
+- **SCP command builder (`scp.go`)**:
+  - Generates clean `scp -F <cfg> [-r] -- <src> <dst>` commands with zero subprocess probing (no `scp -h` scraping), plus an optional `Legacy SCP (-O)` checkbox for older servers.
+  - Expands local `~` locally while preserving trailing path separators; keeps remote `~` unexpanded for the remote server; prefixes relative non-Windows local paths containing `:` with `./`.
+  - Quotes arguments only when needed: POSIX single quotes on Unix, clean double quotes (with `filepath.ToSlash` on local/config paths) on Windows so commands remain readable and work in PowerShell, `cmd.exe`, and Git Bash.
 
 ### 3. TUI Threading, Escaping & UX Contracts (`internal/adapters/ui`)
-- **UI thread safety**: Any background goroutine (ping, async refresh, background port forward, 10s active sessions refresh) must update widgets inside `t.app.QueueUpdateDraw(...)`.
+- **UI thread safety**: Any background goroutine (ping, async refresh, background port forward, async active sessions refresh) must update widgets inside `t.app.QueueUpdateDraw(...)` and guard against shutdown (`t.stopped`). Never call `ListActiveSessions()` synchronously on the UI thread (startup, session exit, forwarding changes, and the 10s ticker all use `refreshActiveSessionsFromBackground` with `activeSessionsInProgress`).
 - **Transient status messages**: Use `showStatusTemp` / `showStatusTempColor`, which guard reset timers with atomic `statusSeq` so older timers never clear newer messages.
 - **Always escape dynamic text for `tview`**: Widgets with `SetDynamicColors(true)` (`ServerDetails`, `ActiveSessions`, `ServerList`, status bar, `tview.Modal`) interpret `[...]` as color tags. Wrap dynamic values (aliases, hosts, errors, tags, forwards like `[::1]:1080`) with `tview.Escape(...)`.
 - **Preserve user state on errors & focus**:
@@ -162,13 +160,12 @@ SSH options are wired across multiple layers. When adding or renaming a supporte
 
 ## Testing Conventions
 
-- **Never depend on real user configs or remote hosts**: Use `t.TempDir()`, injectable hooks (`FileSystem`, `sshCommand`, `sftpCommand`), simulated terminals (`tcell.NewSimulationScreen`), or test-binary subprocess helpers (see `TestSSHSessionHelper` in `internal/core/services/ssh_session_test.go`).
+- **Never depend on real user configs or remote hosts**: Use `t.TempDir()`, injectable hooks (`FileSystem`, `sshCommand`, `sftpCommand`, `waitAfterSessionError`), simulated terminals (`tcell.NewSimulationScreen`), or test-binary subprocess helpers (see `TestSessionExitCodeHelper` in `internal/adapters/ui/session_test.go`).
 - **Isolate home directory on both Unix and Windows**: Whenever code reads `os.UserHomeDir()`, set **both**:
   ```go
   t.Setenv("HOME", home)
   t.Setenv("USERPROFILE", home)
   ```
-- **Optional external fixtures**: `TestImportedCommandExecRequestSurvivesCopyAndReimport` (`internal/adapters/ui/ssh_command_execution_test.go`) uses `testdata/ssh_command_server.py` and automatically skips if `ssh` or Python `paramiko` is unavailable. `TestLegacySCPReceiverChecksRequestedFilename` (`internal/adapters/ui/scp_transfer_test.go`) builds `./testdata/scp_transport` and exercises the local `scp` client offline.
 
 ## PR, Docs & Release Conventions
 

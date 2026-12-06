@@ -213,14 +213,13 @@ func BuildSSHCommand(s domain.Server) string {
 	}
 
 	// Host specification
-	userHost := ""
-	switch {
-	case s.User != "" && s.Host != "":
-		userHost = fmt.Sprintf("%s@%s", s.User, s.Host)
-	case s.Host != "":
-		userHost = s.Host
-	default:
-		userHost = s.Alias
+	target := s.Host
+	if target == "" {
+		target = s.Alias
+	}
+	userHost := target
+	if s.User != "" {
+		userHost = fmt.Sprintf("%s@%s", s.User, target)
 	}
 	if strings.HasPrefix(userHost, "-") {
 		parts = append(parts, "--")
@@ -308,12 +307,8 @@ func addAuthOptions(parts *[]string, s domain.Server) {
 	if s.PubkeyAuthentication != "" {
 		*parts = append(*parts, "-o", fmt.Sprintf("PubkeyAuthentication=%s", s.PubkeyAuthentication))
 	}
-	if s.PubkeyAcceptedAlgorithms != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("PubkeyAcceptedAlgorithms=%s", s.PubkeyAcceptedAlgorithms))
-	}
-	if s.HostbasedAcceptedAlgorithms != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("HostbasedAcceptedAlgorithms=%s", s.HostbasedAcceptedAlgorithms))
-	}
+	addQuotedOption(parts, "PubkeyAcceptedAlgorithms", s.PubkeyAcceptedAlgorithms)
+	addQuotedOption(parts, "HostbasedAcceptedAlgorithms", s.HostbasedAcceptedAlgorithms)
 	if s.PasswordAuthentication != "" {
 		*parts = append(*parts, "-o", fmt.Sprintf("PasswordAuthentication=%s", s.PasswordAuthentication))
 	}
@@ -356,10 +351,13 @@ func addForwardingOptions(parts *[]string, s domain.Server) {
 			return
 		}
 		*parts = append(*parts, "-X")
+		if s.ForwardX11Trusted != "" {
+			addOption(parts, "ForwardX11Trusted", s.ForwardX11Trusted)
+		}
 		return
 	}
 	if s.ForwardX11Trusted != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("ForwardX11Trusted=%s", s.ForwardX11Trusted))
+		addOption(parts, "ForwardX11Trusted", s.ForwardX11Trusted)
 	}
 }
 
@@ -384,7 +382,7 @@ func addConnectionOptions(parts *[]string, s domain.Server) {
 	if s.ServerAliveCountMax != "" {
 		*parts = append(*parts, "-o", fmt.Sprintf("ServerAliveCountMax=%s", s.ServerAliveCountMax))
 	}
-	if s.Compression == sshYes {
+	if strings.EqualFold(s.Compression, sshYes) {
 		*parts = append(*parts, "-C")
 	} else if s.Compression != "" {
 		*parts = append(*parts, "-o", fmt.Sprintf("Compression=%s", s.Compression))
@@ -438,18 +436,14 @@ func addSecurityOptions(parts *[]string, s domain.Server) {
 	if s.UserKnownHostsFile != "" {
 		addQuotedOption(parts, "UserKnownHostsFile", s.UserKnownHostsFile)
 	}
-	if s.HostKeyAlgorithms != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("HostKeyAlgorithms=%s", s.HostKeyAlgorithms))
-	}
+	addQuotedOption(parts, "HostKeyAlgorithms", s.HostKeyAlgorithms)
 	if s.MACs != "" {
-		*parts = append(*parts, "-m", s.MACs)
+		*parts = append(*parts, "-m", quoteIfNeeded(s.MACs))
 	}
 	if s.Ciphers != "" {
-		*parts = append(*parts, "-c", s.Ciphers)
+		*parts = append(*parts, "-c", quoteIfNeeded(s.Ciphers))
 	}
-	if s.KexAlgorithms != "" {
-		*parts = append(*parts, "-o", fmt.Sprintf("KexAlgorithms=%s", s.KexAlgorithms))
-	}
+	addQuotedOption(parts, "KexAlgorithms", s.KexAlgorithms)
 	if s.VerifyHostKeyDNS != "" {
 		*parts = append(*parts, "-o", fmt.Sprintf("VerifyHostKeyDNS=%s", s.VerifyHostKeyDNS))
 	}
@@ -468,7 +462,7 @@ func addSecurityOptions(parts *[]string, s domain.Server) {
 func addTTYAndLoggingOptions(parts *[]string, s domain.Server) {
 	// RequestTTY option
 	if s.RequestTTY != "" {
-		switch s.RequestTTY {
+		switch strings.ToLower(s.RequestTTY) {
 		case sshYes:
 			*parts = append(*parts, "-t")
 		case sshNo:
@@ -502,7 +496,7 @@ func addTTYAndLoggingOptions(parts *[]string, s domain.Server) {
 	// SessionType option (OpenSSH 8.7+)
 	// "none" is equivalent to -N flag
 	if s.SessionType != "" {
-		switch s.SessionType {
+		switch strings.ToLower(s.SessionType) {
 		case sessionTypeNone:
 			// Use -N flag for better compatibility
 			*parts = append(*parts, "-N")

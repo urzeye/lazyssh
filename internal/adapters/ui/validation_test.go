@@ -15,8 +15,6 @@
 package ui
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -123,6 +121,9 @@ func TestValidateBindAddress(t *testing.T) {
 		{"Invalid IP-like address", "127.0.0.0.0.0.1", true},
 		{"Invalid numeric hostname", "192.168.1.256", true},
 		{"Multiple dots", "example..com", true},
+		{"Host with colon", "foo:bar", true},
+		{"IP with port", "127.0.0.1:8080", true},
+		{"Brackets", "[[[bad]]]", true},
 	}
 
 	for _, tt := range tests {
@@ -136,23 +137,6 @@ func TestValidateBindAddress(t *testing.T) {
 }
 
 func TestValidateKeyPaths(t *testing.T) {
-	// Prepare an isolated HOME with a mock .ssh folder and key files
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("USERPROFILE", tempHome)
-	sshDir := filepath.Join(tempHome, ".ssh")
-	if err := os.MkdirAll(sshDir, 0o755); err != nil {
-		t.Fatalf("failed to create temp .ssh dir: %v", err)
-	}
-
-	shouldExistFiles := []string{"id_rsa", "id_ed25519"}
-	for _, name := range shouldExistFiles {
-		p := filepath.Join(sshDir, name)
-		if err := os.WriteFile(p, []byte("test"), 0o644); err != nil {
-			t.Fatalf("failed to create mock key file %s: %v", p, err)
-		}
-	}
-
 	tests := []struct {
 		name    string
 		keys    string
@@ -160,17 +144,50 @@ func TestValidateKeyPaths(t *testing.T) {
 	}{
 		{"Valid single path", "~/.ssh/id_rsa", false},
 		{"Valid multiple paths", "~/.ssh/id_rsa, ~/.ssh/id_ed25519", false},
+		{"Nonexistent cross-machine path", "/other/machine/id_ed25519", false},
+		{"OpenSSH token path", "~/.ssh/id_%h", false},
+		{"Explicit none", "none", false},
+		{"Path with spaces", "/Users/test user/.ssh/id key", false},
 		{"Empty keys", "", false},
 		{"Path with newline", "~/.ssh/id_rsa\n", true},
 		{"Path with tab", "~/.ssh/id_rsa\t", true},
 		{"Path with carriage return", "~/.ssh/id_rsa\r", true},
+		{"Path with null byte", "~/.ssh/id_rsa\x00", true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := validateKeyPaths(tt.keys)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validateKeyPaths(%s) error = %v, wantErr %v", tt.keys, err, tt.wantErr)
+				t.Errorf("validateKeyPaths(%q) error = %v, wantErr %v", tt.keys, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateKnownHostsFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   string
+		wantErr bool
+	}{
+		{"Empty", "", false},
+		{"None keyword", "none", false},
+		{"Dev null", "/dev/null", false},
+		{"New uncreated file", "~/.ssh/known_hosts_work", false},
+		{"Path with spaces", "/Users/test user/.ssh/known_hosts", false},
+		{"Multiple paths", "~/.ssh/known_hosts ~/.ssh/known_hosts2", false},
+		{"Newline rejected", "/dev/null\n", true},
+		{"Tab rejected", "/dev/null\t", true},
+		{"Carriage return rejected", "/dev/null\r", true},
+		{"Null byte rejected", "/dev/null\x00", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateKnownHostsFiles(tt.files)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validateKnownHostsFiles(%q) error = %v, wantErr %v", tt.files, err, tt.wantErr)
 			}
 		})
 	}

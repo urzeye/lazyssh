@@ -212,12 +212,12 @@ func TestImportedDestinationOptionOrder(t *testing.T) {
 		command, user, host string
 		port                int
 	}{
-		{"ssh alice@host -l bob", "alice", "host", 22},
-		{"ssh -l before alice@host -l after", "before", "host", 22},
+		{"ssh alice@host -l bob", "alice", "host", 0},
+		{"ssh -l before alice@host -l after", "before", "host", 0},
 		{"ssh ssh://alice@host:2222 -p 3333", "alice", "host", 2222},
 		{"ssh -p 3333 ssh://alice@host:2222 -p 4444", "alice", "host", 3333},
-		{"ssh host -o HostName=127.0.0.1", "", "127.0.0.1", 22},
-		{"ssh -o HostName=127.0.0.2 host", "", "127.0.0.2", 22},
+		{"ssh host -o HostName=127.0.0.1", "", "127.0.0.1", 0},
+		{"ssh -o HostName=127.0.0.2 host", "", "127.0.0.2", 0},
 	} {
 		server, err := ParseSSHCommand(tc.command)
 		if err != nil || server.User != tc.user || server.Host != tc.host || server.Port != tc.port {
@@ -261,7 +261,11 @@ func TestImportedDestinationMatchesOpenSSH(t *testing.T) {
 				values[fields[0]] = fields[1]
 			}
 		}
-		if server.Host != values["hostname"] || strconv.Itoa(server.Port) != values["port"] || server.User != "" && server.User != values["user"] {
+		effectivePort := server.Port
+		if effectivePort == 0 {
+			effectivePort = 22
+		}
+		if server.Host != values["hostname"] || strconv.Itoa(effectivePort) != values["port"] || server.User != "" && server.User != values["user"] {
 			t.Fatalf("%s: imported user/host/port %q %q %d differs from OpenSSH %q %q %q", command, server.User, server.Host, server.Port, values["user"], values["hostname"], values["port"])
 		}
 	}

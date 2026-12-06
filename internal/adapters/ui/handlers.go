@@ -15,7 +15,11 @@
 package ui
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -335,7 +339,7 @@ func (t *tui) handleServerConnect() {
 }
 
 func (t *tui) runSSHSession(alias string, extraArgs []string) {
-	t.runInteractiveSession("SSH to "+alias, func() error {
+	t.runInteractiveSession("SSH to "+alias, true, func() error {
 		if len(extraArgs) == 0 {
 			return t.serverService.SSH(alias)
 		}
@@ -345,30 +349,55 @@ func (t *tui) runSSHSession(alias string, extraArgs []string) {
 
 func (t *tui) handleSFTP() {
 	if server, ok := t.serverList.GetSelectedServer(); ok {
-		t.runInteractiveSession("SFTP to "+server.Alias, func() error { return t.serverService.SFTP(server.Alias) })
+		t.runInteractiveSession("SFTP to "+server.Alias, false, func() error { return t.serverService.SFTP(server.Alias) })
 	}
 }
 
-func (t *tui) runInteractiveSession(label string, run func() error) {
-	var sshErr error
-	if !t.app.Suspend(func() {
-		sshErr = run()
-	}) {
-		sshErr = fmt.Errorf("could not suspend the terminal for SSH")
+func isSSHConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode() == 255
+	}
+	return true
+}
+
+func defaultWaitAfterSessionError(label string, err error) {
+	_, _ = fmt.Fprintf(os.Stderr, "\n[lazyssh] %s failed (%v). Press Enter to return...", label, err)
+	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+}
+
+func (t *tui) runInteractiveSession(label string, isSSH bool, run func() error) {
+	var sessionErr error
+	suspended := t.app.Suspend(func() {
+		sessionErr = run()
+		if sessionErr == nil || t.options.ExitAfterSession {
+			return
+		}
+		if isSSH && !isSSHConnectionError(sessionErr) {
+			return
+		}
+		wait := t.waitAfterSessionError
+		if wait == nil {
+			wait = defaultWaitAfterSessionError
+		}
+		wait(label, sessionErr)
+	})
+	if !suspended {
+		sessionErr = fmt.Errorf("could not suspend the terminal for %s", label)
 	}
 	if t.options.ExitAfterSession {
-		t.sessionErr = sshErr
+		t.sessionErr = sessionErr
 		t.app.Stop()
 		return
 	}
 	t.refreshServerList()
+	go t.refreshActiveSessionsFromBackground()
 	t.returnToMain()
-	if sshErr != nil {
-		modal := tview.NewModal().
-			SetText(tview.Escape(fmt.Sprintf("%s failed:\n\n%v", label, sshErr))).
-			AddButtons([]string{"Close"}).
-			SetDoneFunc(func(_ int, _ string) { t.returnToMain() })
-		t.app.SetRoot(modal, true)
+	if !suspended {
+		t.showActionError(label, sessionErr)
 	}
 }
 
@@ -477,8 +506,13 @@ func (t *tui) handleServerSave(server domain.Server, original *domain.Server, fo
 	}
 
 	t.refreshServerList()
-	t.serverList.SelectServerByAlias(server.Alias)
+	selected := t.serverList.SelectServerByAlias(server.Alias)
 	t.handleFormCancel()
+	if selected {
+		t.showStatusTemp("Saved " + server.Alias)
+	} else {
+		t.showStatusTemp("Saved " + server.Alias + " (hidden by search filter)")
+	}
 }
 
 func (t *tui) handleServerDelete() {
@@ -502,7 +536,13 @@ func (t *tui) handlePingSelected() {
 		t.showStatusTemp(fmt.Sprintf("Pinging %s…", alias))
 		go func() {
 			up, dur, err := t.serverService.Ping(server)
+			if t.stopped.Load() {
+				return
+			}
 			t.app.QueueUpdateDraw(func() {
+				if t.stopped.Load() {
+					return
+				}
 				if err != nil {
 					t.showStatusTempColor(fmt.Sprintf("Ping %s: DOWN (%v)", alias, err), CurrentTheme.Error)
 					return
@@ -540,20 +580,29 @@ func (t *tui) handleRefreshBackground() {
 		defer t.refreshInProgress.Store(false)
 
 		servers, err := t.serverService.ListServers(q)
-		if t.app == nil {
+		if t.app == nil || t.stopped.Load() {
 			return
 		}
 		if err != nil {
 			t.app.QueueUpdateDraw(func() {
+				if t.stopped.Load() {
+					return
+				}
 				t.showStatusTempColor(fmt.Sprintf("Refresh failed: %v", err), CurrentTheme.Error)
 			})
 			return
 		}
 		sessions, sessionsErr := t.serverService.ListActiveSessions()
+		if t.stopped.Load() {
+			return
+		}
 		if strings.TrimSpace(q) == "" {
 			sortServersForUI(servers, mode)
 		}
 		t.app.QueueUpdateDraw(func() {
+			if t.stopped.Load() {
+				return
+			}
 			currentQuery := ""
 			if t.searchBar != nil {
 				currentQuery = t.searchBar.InputField.GetText()
@@ -585,9 +634,25 @@ func (t *tui) handleRefreshBackground() {
 // UI Display Functions (show UI elements/modals)
 // =============================================================================
 
+func formatDeleteServerPrompt(server domain.Server) string {
+	target := server.Host
+	if target == "" && (server.User != "" || server.Port > 0) {
+		target = server.Alias
+	}
+	if target == "" {
+		return fmt.Sprintf("Delete server %s?\n\nThis action cannot be undone.", server.Alias)
+	}
+	if server.Port > 0 {
+		target = fmt.Sprintf("%s:%d", target, server.Port)
+	}
+	if server.User != "" {
+		target = server.User + "@" + target
+	}
+	return fmt.Sprintf("Delete server %s (%s)?\n\nThis action cannot be undone.", server.Alias, target)
+}
+
 func (t *tui) showDeleteConfirmModal(server domain.Server) {
-	msg := tview.Escape(fmt.Sprintf("Delete server %s (%s@%s:%d)?\n\nThis action cannot be undone.",
-		server.Alias, server.User, server.Host, server.Port))
+	msg := tview.Escape(formatDeleteServerPrompt(server))
 
 	confirmDelete := func() {
 		if err := t.serverService.DeleteServer(server); err != nil {
@@ -799,7 +864,13 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 			t.showStatusTemp("Starting port forward…")
 			go func() {
 				pid, err := t.serverService.StartForward(alias, args)
+				if t.stopped.Load() {
+					return
+				}
 				t.app.QueueUpdateDraw(func() {
+					if t.stopped.Load() {
+						return
+					}
 					if err != nil {
 						t.showStatusTempColor("Forward failed: "+err.Error(), CurrentTheme.Error)
 					} else {
@@ -807,6 +878,9 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 						t.showStatusTemp(fmt.Sprintf("Port forwarding started (pid %d)", pid))
 					}
 				})
+				if err == nil {
+					go t.refreshActiveSessionsFromBackground()
+				}
 			}()
 			return
 		}
@@ -900,7 +974,6 @@ func (t *tui) refreshServerList() {
 	if len(filtered) == 0 && t.details != nil {
 		t.details.ShowEmpty()
 	}
-	t.loadActiveSessions()
 }
 
 func (t *tui) returnToMain() {
@@ -923,9 +996,9 @@ func (t *tui) showStatusTempColor(msg string, color string) {
 	seq := t.statusSeq.Add(1)
 	t.statusBar.SetText("[" + color + "]" + tview.Escape(msg) + "[-]")
 	time.AfterFunc(2*time.Second, func() {
-		if t.app != nil {
+		if t.app != nil && !t.stopped.Load() {
 			t.app.QueueUpdateDraw(func() {
-				if t.statusBar != nil && t.statusSeq.Load() == seq {
+				if !t.stopped.Load() && t.statusBar != nil && t.statusSeq.Load() == seq {
 					t.statusBar.SetText(DefaultStatusText())
 				}
 			})
@@ -939,7 +1012,13 @@ func (t *tui) handleStopForwarding() {
 		alias := server.Alias
 		go func() {
 			err := t.serverService.StopForwarding(alias)
+			if t.stopped.Load() {
+				return
+			}
 			t.app.QueueUpdateDraw(func() {
+				if t.stopped.Load() {
+					return
+				}
 				if err != nil {
 					t.showStatusTempColor("Failed to stop forwarding: "+err.Error(), CurrentTheme.Error)
 				} else {
@@ -947,6 +1026,7 @@ func (t *tui) handleStopForwarding() {
 				}
 				t.refreshServerList()
 			})
+			go t.refreshActiveSessionsFromBackground()
 		}()
 	}
 }

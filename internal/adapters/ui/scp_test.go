@@ -15,9 +15,7 @@
 package ui
 
 import (
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -30,10 +28,8 @@ type scpHelperService struct{ ports.ServerService }
 
 func (s scpHelperService) GetConfigFile() string { return "config" }
 
-func TestSCPHelperOpensWithInstalledClient(t *testing.T) {
-	if _, err := exec.LookPath("scp"); err != nil {
-		t.Skip("SCP client unavailable")
-	}
+func TestSCPHelperOpensWithoutProbingClient(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	app := tview.NewApplication()
 	defer app.Stop()
 	list := NewServerList()
@@ -41,103 +37,144 @@ func TestSCPHelperOpensWithInstalledClient(t *testing.T) {
 	view := &tui{app: app, serverList: list, serverService: scpHelperService{}}
 	view.handleSCP()
 	if _, ok := app.GetFocus().(*tview.DropDown); !ok {
-		t.Fatalf("SCP helper did not open its form: focus %T", app.GetFocus())
+		t.Fatalf("SCP helper did not open its form without scp in PATH: focus %T", app.GetFocus())
 	}
 }
 
 func TestSCPCommandPreservesAliasAndConfig(t *testing.T) {
 	for _, upload := range []bool{true, false} {
-		command, err := BuildSCPCommand("prod", "/config dir/custom ssh", "/local dir/file's name", "/remote dir/file", upload, true, SCPOverSFTP)
+		unixCmd, err := buildSCPCommandForPlatform("prod", "/config dir/custom ssh", "/local dir/file's name", "/remote dir/file", upload, true, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		configArg := "/config dir/custom ssh"
-		localArg, remoteArg := "/local dir/file's name", "prod:/remote dir/file"
-		flags, recursiveFlags := "scp -s -F ", " -r -- "
-		if runtime.GOOS == windowsOS {
-			configArg = strings.ReplaceAll(quoteWindowsArgument(configArg), "'", "''")
-			localArg = strings.ReplaceAll(quoteWindowsArgument(localArg), "'", "''")
-			remoteArg = quoteWindowsArgument(remoteArg)
-			flags, recursiveFlags = `"-s" "-F" `, ` "-r" "--" `
-		} else {
-			configArg, localArg, remoteArg = shellQuote(configArg), shellQuote(localArg), shellQuote(remoteArg)
+		if strings.Contains(unixCmd, " -s ") || strings.Contains(unixCmd, " -O ") {
+			t.Fatalf("default SCP command should not force -s or -O: %s", unixCmd)
 		}
-		if !strings.Contains(command, flags+configArg) || !strings.Contains(command, recursiveFlags) || !strings.Contains(command, remoteArg) {
-			t.Fatalf("bad command: %s", command)
+		wantLocal := `'/local dir/file'"'"'s name'`
+		wantRemote := `'prod:/remote dir/file'`
+		if !strings.Contains(unixCmd, "scp -F '/config dir/custom ssh' -r -- ") || !strings.Contains(unixCmd, wantLocal) || !strings.Contains(unixCmd, wantRemote) {
+			t.Fatalf("unexpected Unix command: %s", unixCmd)
 		}
-		localPos, remotePos := strings.Index(command, localArg), strings.Index(command, remoteArg)
-		if (localPos < remotePos) != upload {
-			t.Fatalf("wrong direction: %s", command)
+		if (strings.Index(unixCmd, wantLocal) < strings.Index(unixCmd, wantRemote)) != upload {
+			t.Fatalf("wrong direction in Unix command: %s", unixCmd)
 		}
-	}
-}
 
-func TestSCPProtocolCapabilities(t *testing.T) {
-	for _, tc := range []struct {
-		usage string
-		want  SCPProtocol
-	}{
-		{"usage: scp [-346ABCpqrTv] [-F ssh_config] source ... target", SCPLegacy},
-		{"usage: scp [-346ABCOpqRrsTv] [-F ssh_config] source ... target", SCPOverSFTP},
-	} {
-		got, err := scpProtocolFromUsage(tc.usage)
-		if err != nil || got != tc.want {
-			t.Fatalf("protocol from %q = %v, %v", tc.usage, got, err)
-		}
-	}
-	if _, err := scpProtocolFromUsage("unrecognized client output"); err == nil {
-		t.Fatal("unknown SCP capabilities accepted")
-	}
-}
-
-func TestLegacyRemotePathsStayLiteral(t *testing.T) {
-	shell, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("POSIX shell unavailable")
-	}
-	for _, remote := range []string{"/tmp/a b", "/tmp/O'Brien", `/tmp/a"b`, "/tmp/file;printf unexpected", "/tmp/$(printf unexpected)", "/tmp/`printf unexpected`", "~/folder name", "~"} {
-		command := exec.Command(shell, "-c", "printf '%s' "+quoteLegacyRemotePath(remote))
-		output, err := command.Output()
+		winCmd, err := buildSCPCommandForPlatform("prod", `C:\config dir\custom ssh`, `C:\local dir\file's "name"`, `/remote dir/file`, upload, true, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := remote
-		if strings.HasPrefix(remote, "~/") || remote == "~" {
-			homeCmd := exec.Command(shell, "-c", "printf '%s' ~")
-			home, homeErr := homeCmd.Output()
-			if homeErr != nil {
-				t.Fatal(homeErr)
-			}
-			want = string(home) + strings.TrimPrefix(remote, "~")
+		wantWinConfig := `"C:/config dir/custom ssh"`
+		wantWinLocal := `"C:/local dir/file's \"name\""`
+		wantWinRemote := `"prod:/remote dir/file"`
+		if !strings.Contains(winCmd, "scp -F "+wantWinConfig+" -r -- ") || !strings.Contains(winCmd, wantWinLocal) || !strings.Contains(winCmd, wantWinRemote) {
+			t.Fatalf("unexpected Windows command: %s", winCmd)
 		}
-		if string(output) != want {
-			t.Fatalf("remote path %q interpreted as %q, want %q", remote, output, want)
+		if (strings.Index(winCmd, wantWinLocal) < strings.Index(winCmd, wantWinRemote)) != upload {
+			t.Fatalf("wrong direction in Windows command: %s", winCmd)
 		}
 	}
 }
 
-func TestSCPExpandsLocalHomeWithoutExpandingRemoteHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	command, err := BuildSCPCommand("prod", "config", "~/file", "~/remote", true, false, SCPOverSFTP)
+func TestSCPCommandLegacyOption(t *testing.T) {
+	plain, err := buildSCPCommandForPlatform("prod", "/etc/ssh/config", "/tmp/file", "/var/tmp", true, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	localArg, remoteArg := filepath.Join(home, "file"), "prod:~/remote"
-	if runtime.GOOS == windowsOS {
-		localArg, remoteArg = quoteWindowsArgument(filepath.ToSlash(localArg)), quoteWindowsArgument(remoteArg)
-	} else {
-		localArg, remoteArg = shellQuote(localArg), shellQuote(remoteArg)
+	if plain != "scp -F /etc/ssh/config -- /tmp/file prod:/var/tmp" {
+		t.Fatalf("unexpected default command: %s", plain)
 	}
-	if !strings.Contains(command, localArg) || !strings.Contains(command, remoteArg) {
-		t.Fatalf("wrong home expansion: %s", command)
+
+	legacy, err := buildSCPCommandForPlatform("prod", "/etc/ssh/config", "/tmp/file", "/var/tmp", true, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy != "scp -O -F /etc/ssh/config -- /tmp/file prod:/var/tmp" {
+		t.Fatalf("unexpected legacy command: %s", legacy)
+	}
+}
+
+func TestSCPExpandsLocalHomePreservesTrailingSlashAndKeepsRemoteHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	for _, tc := range []struct {
+		name      string
+		localPath string
+		windows   bool
+		wantLocal string
+	}{
+		{
+			name:      "unix file",
+			localPath: "~/file",
+			windows:   false,
+			wantLocal: filepath.Join(home, "file"),
+		},
+		{
+			name:      "unix dir trailing slash",
+			localPath: "~/dir/",
+			windows:   false,
+			wantLocal: filepath.Join(home, "dir") + "/",
+		},
+		{
+			name:      "unix home trailing slash",
+			localPath: "~/",
+			windows:   false,
+			wantLocal: strings.TrimRight(home, "/") + "/",
+		},
+		{
+			name:      "unix bare home",
+			localPath: "~",
+			windows:   false,
+			wantLocal: home,
+		},
+		{
+			name:      "windows dir trailing backslash",
+			localPath: `~\dir\`,
+			windows:   true,
+			wantLocal: strings.ReplaceAll(filepath.ToSlash(filepath.Join(home, "dir")), `\`, "/") + "/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command, err := buildSCPCommandForPlatform("prod", "config", tc.localPath, "~/remote", true, false, false, tc.windows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLocal := quoteSCPArg(tc.wantLocal, tc.windows)
+			if !strings.Contains(command, wantLocal) || !strings.Contains(command, "prod:~/remote") {
+				t.Fatalf("command = %s, want local %s and unexpanded remote prod:~/remote", command, wantLocal)
+			}
+		})
+	}
+}
+
+func TestSCPGuardsRelativeLocalPathWithColon(t *testing.T) {
+	unixCmd, err := buildSCPCommandForPlatform("prod", "config", "foo:bar", ".", true, false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unixCmd, "-- ./foo:bar prod:.") {
+		t.Fatalf("expected ./ prefix for relative colon path on Unix: %s", unixCmd)
+	}
+
+	winCmd, err := buildSCPCommandForPlatform("prod", `C:\Users\me\.ssh\config`, `C:\Users\me\file.txt`, ".", true, false, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winCmd != "scp -F C:/Users/me/.ssh/config -- C:/Users/me/file.txt prod:." {
+		t.Fatalf("unexpected Windows drive path command: %s", winCmd)
 	}
 }
 
 func TestSCPRejectsMissingPaths(t *testing.T) {
-	for _, args := range [][4]string{{"prod", "config", "", "."}, {"prod", "config", "file", "\n"}, {"-bad", "config", "file", "."}} {
-		if _, err := BuildSCPCommand(args[0], args[1], args[2], args[3], true, false, SCPOverSFTP); err == nil {
+	for _, args := range [][4]string{
+		{"prod", "config", "", "."},
+		{"prod", "config", "file", "\n"},
+		{"-bad", "config", "file", "."},
+		{"user@prod", "config", "file", "."},
+		{"prod:22", "config", "file", "."},
+	} {
+		if _, err := BuildSCPCommand(args[0], args[1], args[2], args[3], true, false, false); err == nil {
 			t.Fatalf("accepted %q", args)
 		}
 	}

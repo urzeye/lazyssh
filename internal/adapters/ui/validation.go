@@ -17,8 +17,6 @@ package ui
 import (
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -126,9 +124,6 @@ func (v *ValidationState) Clear() {
 // invalidHostChars contains characters that are not allowed in hostnames
 const invalidHostChars = "@#$%^&*()=+[]{}|\\;:'\"<>,?/"
 
-// invalidAddressChars contains characters that are not allowed in bind addresses
-const invalidAddressChars = "@#$%^&()=+{}|\\;:'\"<>,?/"
-
 var (
 	aliasFieldPattern     = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	hostnameFieldPattern  = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
@@ -171,7 +166,7 @@ func buildFieldValidators() map[string]fieldValidator {
 	}
 	validators["Keys"] = fieldValidator{
 		Validate: validateKeyPaths,
-		Message:  "Key file not found or not accessible",
+		Message:  "Key path contains invalid control characters",
 	}
 
 	// Connection fields
@@ -237,7 +232,7 @@ func buildFieldValidators() map[string]fieldValidator {
 	// Security fields
 	validators["UserKnownHostsFile"] = fieldValidator{
 		Validate: validateKnownHostsFiles,
-		Message:  "Known hosts file not found or not accessible",
+		Message:  "Known hosts path contains invalid control characters",
 	}
 
 	return validators
@@ -361,119 +356,22 @@ func validateIPQoS(value string) error {
 	return nil
 }
 
-// validateFilePath validates a single file path for existence and readability
-func validateFilePath(path string) (exists bool, accessible bool, isDir bool) {
-	// Get home directory for tilde expansion
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		homeDir = ""
-	}
-
-	// Expand tilde notation
-	expandedPath := path
-	switch {
-	case strings.HasPrefix(path, "~/") && homeDir != "":
-		expandedPath = filepath.Join(homeDir, filepath.FromSlash(path[2:]))
-	case strings.HasPrefix(path, `~\`) && homeDir != "":
-		expandedPath = filepath.Join(homeDir, filepath.FromSlash(strings.ReplaceAll(path[2:], `\`, "/")))
-	case path == "~" && homeDir != "":
-		expandedPath = homeDir
-	}
-
-	// Check if file exists
-	info, err := os.Stat(expandedPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, false, false // File doesn't exist
-		}
-		// Permission denied or other error
-		return true, false, false // File exists but not accessible
-	}
-
-	// Check if it's a directory
-	if info.IsDir() {
-		return true, true, true
-	}
-
-	// Check if file is readable
-	// #nosec G304 - expandedPath is validated user input
-	file, err := os.Open(expandedPath)
-	if err != nil {
-		return true, false, false // File exists but not readable
-	}
-	_ = file.Close()
-
-	return true, true, false // File exists and is readable
-}
-
-// buildFileValidationError builds an error message from invalid and inaccessible file paths
-func buildFileValidationError(invalidPaths, inaccessiblePaths []string) error {
-	var errors []string
-	if len(invalidPaths) > 0 {
-		errors = append(errors, fmt.Sprintf("file(s) not found: %s", strings.Join(invalidPaths, ", ")))
-	}
-	if len(inaccessiblePaths) > 0 {
-		errors = append(errors, fmt.Sprintf("file(s) not accessible: %s", strings.Join(inaccessiblePaths, ", ")))
-	}
-
-	if len(errors) > 0 {
-		return fmt.Errorf("%s", strings.Join(errors, "; "))
+// validatePathSyntax validates that file paths do not contain control characters
+func validatePathSyntax(value string) error {
+	if strings.ContainsAny(value, "\n\r\t\x00") {
+		return fmt.Errorf("file path contains invalid control characters")
 	}
 	return nil
 }
 
-// validateFilePaths validates multiple file paths with a custom separator
-func validateFilePaths(files string, separator string) error {
-	if files == "" {
-		return nil
-	}
-	// Check for invalid characters first, before trimming
-	if strings.ContainsAny(files, "\n\r\t") {
-		return fmt.Errorf("file path contains invalid characters")
-	}
-
-	var paths []string
-	if separator == " " {
-		// For space separator, use Fields to handle multiple spaces
-		paths = strings.Fields(files)
-	} else {
-		// For other separators like comma
-		paths = strings.Split(files, separator)
-	}
-
-	var invalidPaths []string
-	var inaccessiblePaths []string
-
-	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if path == "" {
-			continue
-		}
-
-		exists, accessible, isDir := validateFilePath(path)
-
-		switch {
-		case !exists:
-			invalidPaths = append(invalidPaths, path)
-		case isDir:
-			invalidPaths = append(invalidPaths, fmt.Sprintf("%s (is a directory)", path))
-		case !accessible:
-			inaccessiblePaths = append(inaccessiblePaths, path)
-		}
-	}
-
-	return buildFileValidationError(invalidPaths, inaccessiblePaths)
-}
-
 // validateKeyPaths validates SSH key file paths (comma-separated)
 func validateKeyPaths(keys string) error {
-	return validateFilePaths(keys, ",")
+	return validatePathSyntax(keys)
 }
 
 // validateKnownHostsFiles validates known_hosts file paths (space-separated)
 func validateKnownHostsFiles(files string) error {
-	// Empty is valid - SSH will use default
-	return validateFilePaths(files, " ")
+	return validatePathSyntax(files)
 }
 
 // validateHost validates a hostname or IP address
@@ -704,8 +602,11 @@ func validateBindAddress(address string) error {
 		return nil
 	}
 
-	// Validate as hostname with relaxed rules
-	return validateBindHostname(address)
+	if isNumericDottedFormat(address) {
+		return fmt.Errorf("invalid IP address format")
+	}
+
+	return validateHostname(address)
 }
 
 // isNumericDottedFormat checks if the address looks like an IP address (contains only dots and digits)
@@ -716,67 +617,6 @@ func isNumericDottedFormat(address string) bool {
 		}
 	}
 	return strings.Contains(address, ".")
-}
-
-// validateBindHostname validates a hostname for bind address (more permissive than regular hostname)
-func validateBindHostname(address string) error {
-	// Check for invalid characters using a single check
-	if strings.ContainsAny(address, invalidAddressChars) {
-		return fmt.Errorf("address contains invalid characters")
-	}
-
-	// Check hostname format
-	if strings.HasPrefix(address, ".") || strings.HasSuffix(address, ".") {
-		return fmt.Errorf("address cannot start or end with a dot")
-	}
-
-	if strings.HasPrefix(address, "-") || strings.HasSuffix(address, "-") {
-		return fmt.Errorf("address cannot start or end with hyphen")
-	}
-
-	// Check for consecutive dots
-	if strings.Contains(address, "..") {
-		return fmt.Errorf("address cannot contain consecutive dots")
-	}
-
-	// If it looks like an IP address (contains only dots and digits), validate it more strictly
-	if isNumericDottedFormat(address) {
-		// Check if all segments are valid numbers
-		segments := strings.Split(address, ".")
-		// IPv4 should have exactly 4 segments
-		if len(segments) == 4 {
-			for _, seg := range segments {
-				if seg == "" {
-					return fmt.Errorf("invalid IP address format")
-				}
-				num, err := strconv.Atoi(seg)
-				if err != nil || num < 0 || num > 255 {
-					return fmt.Errorf("invalid IP address format")
-				}
-			}
-			return nil // Valid IPv4
-		}
-		// If it's not 4 segments but looks numeric, it's invalid
-		return fmt.Errorf("invalid address format")
-	}
-
-	// Check each label for hyphens at start/end
-	if strings.Contains(address, ".") {
-		return validateAddressLabels(address)
-	}
-
-	return nil
-}
-
-// validateAddressLabels validates labels in a bind address
-func validateAddressLabels(address string) error {
-	labels := strings.Split(address, ".")
-	for _, label := range labels {
-		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return fmt.Errorf("address label cannot start or end with hyphen")
-		}
-	}
-	return nil
 }
 
 // stripColorTags removes tview color tags from a string

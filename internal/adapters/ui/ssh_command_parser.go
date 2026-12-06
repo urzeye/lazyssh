@@ -105,9 +105,6 @@ func ParseSSHCommand(text string) (domain.Server, error) {
 		server.Host = target
 	}
 	server.Alias = uniqueAlias(server.Host, nil)
-	if server.Port == 0 {
-		server.Port = 22
-	}
 	return server, nil
 }
 
