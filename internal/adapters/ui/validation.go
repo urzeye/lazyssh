@@ -151,9 +151,8 @@ func buildFieldValidators() map[string]fieldValidator {
 		Message:  "Alias is required and can only contain letters, numbers, dots, hyphens, and underscores",
 	}
 	validators["Host"] = fieldValidator{
-		Required: true,
 		Validate: validateHost,
-		Message:  "Host is required and must be a valid hostname or IP address",
+		Message:  "Host must be a valid hostname or IP address",
 	}
 	validators["Port"] = fieldValidator{
 		Pattern:  portFieldPattern,

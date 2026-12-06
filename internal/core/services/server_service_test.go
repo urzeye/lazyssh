@@ -158,6 +158,17 @@ func TestValidateServerSessionType(t *testing.T) {
 	}
 }
 
+func TestValidateServerAllowsOmittedHostAndRejectsInvalidHost(t *testing.T) {
+	if err := validateServer(domain.Server{Alias: "app.example.com", Host: "", User: "ops"}); err != nil {
+		t.Fatalf("validateServer rejected omitted HostName: %v", err)
+	}
+	for _, invalid := range []string{"   ", "bad host", "bad_host", ".example.com", "example..com"} {
+		if err := validateServer(domain.Server{Alias: "prod", Host: invalid}); err == nil {
+			t.Errorf("validateServer accepted invalid host %q", invalid)
+		}
+	}
+}
+
 func TestCommandHelper(_ *testing.T) {
 	mode := os.Getenv("LAZYSSH_TEST_CMD_HELPER")
 	if mode == "" {

@@ -432,12 +432,17 @@ func (t *tui) handleServerClone() {
 	if !ok {
 		return
 	}
+	source, err := t.serverService.GetHostConfig(server)
+	if err != nil {
+		t.showStatusTempColor("Failed to load host config: "+err.Error(), CurrentTheme.Error)
+		return
+	}
 	servers, err := t.serverService.ListServers("")
 	if err != nil {
 		t.showStatusTempColor("Could not load hosts: "+err.Error(), CurrentTheme.Error)
 		return
 	}
-	clone := cloneServer(server, servers)
+	clone := cloneServer(source, servers)
 	t.showAddServerForm(&clone)
 }
 
@@ -477,7 +482,12 @@ func (t *tui) handleServerEdit() {
 			t.showStatusTempColor(fmt.Sprintf("Read-only: %s is managed in %s", server.Alias, server.SourceFile), CurrentTheme.Warning)
 			return
 		}
-		form := NewServerForm(ServerFormEdit, &server).
+		editable, err := t.serverService.GetHostConfig(server)
+		if err != nil {
+			t.showStatusTempColor("Failed to load host config: "+err.Error(), CurrentTheme.Error)
+			return
+		}
+		form := NewServerForm(ServerFormEdit, &editable).
 			SetApp(t.app).
 			SetVersionInfo(t.version, t.commit).
 			OnCancel(t.handleFormCancel)

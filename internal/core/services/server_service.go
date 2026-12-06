@@ -275,25 +275,24 @@ func validateServer(srv domain.Server) error {
 	if !aliasPattern.MatchString(srv.Alias) {
 		return fmt.Errorf("alias may contain letters, digits, dot, dash, underscore")
 	}
-	if strings.TrimSpace(srv.Host) == "" {
-		return fmt.Errorf("Host/IP is required")
-	}
-	if ip := net.ParseIP(srv.Host); ip == nil {
-		if strings.Contains(srv.Host, " ") {
-			return fmt.Errorf("host must not contain spaces")
-		}
-		if !hostPattern.MatchString(srv.Host) {
-			return fmt.Errorf("host contains invalid characters")
-		}
-		if strings.HasPrefix(srv.Host, ".") || strings.HasSuffix(srv.Host, ".") {
-			return fmt.Errorf("host must not start or end with a dot")
-		}
-		for _, lbl := range strings.Split(srv.Host, ".") {
-			if lbl == "" {
-				return fmt.Errorf("host must not contain empty labels")
+	if srv.Host != "" {
+		if ip := net.ParseIP(srv.Host); ip == nil {
+			if strings.Contains(srv.Host, " ") {
+				return fmt.Errorf("host must not contain spaces")
 			}
-			if strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
-				return fmt.Errorf("hostname labels must not start or end with a hyphen")
+			if !hostPattern.MatchString(srv.Host) {
+				return fmt.Errorf("host contains invalid characters")
+			}
+			if strings.HasPrefix(srv.Host, ".") || strings.HasSuffix(srv.Host, ".") {
+				return fmt.Errorf("host must not start or end with a dot")
+			}
+			for _, lbl := range strings.Split(srv.Host, ".") {
+				if lbl == "" {
+					return fmt.Errorf("host must not contain empty labels")
+				}
+				if strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
+					return fmt.Errorf("hostname labels must not start or end with a hyphen")
+				}
 			}
 		}
 	}

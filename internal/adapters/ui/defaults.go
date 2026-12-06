@@ -136,8 +136,10 @@ func GetFieldPlaceholder(fieldName string) string {
 
 	switch fieldName {
 	// Required fields
-	case "Alias", "Host":
+	case "Alias":
 		return "required"
+	case "Host":
+		return "optional (defaults to Alias)"
 
 	// Fields that show default value in placeholder
 	case "Port":

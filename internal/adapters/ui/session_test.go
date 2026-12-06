@@ -91,9 +91,9 @@ func (s *sessionService) ListActiveSessions() ([]domain.ActiveSession, error) {
 	return nil, nil
 }
 
-func newTestTUI(svc ports.ServerService, options Options) *tui {
+func newTestTUI(svc ports.ServerService) *tui {
 	screen := tcell.NewSimulationScreen("")
-	view := NewTUI(zap.NewNop().Sugar(), svc, "test", "test", options).(*tui)
+	view := NewTUI(zap.NewNop().Sugar(), svc, "test", "test").(*tui)
 	view.app.SetScreen(screen)
 	view.initializeTheme().buildComponents().buildLayout().bindEvents()
 	return view
@@ -144,7 +144,7 @@ func TestRunInteractiveSessionPauseBehavior(t *testing.T) {
 			} else {
 				svc.err = tc.err
 			}
-			view := newTestTUI(svc, Options{})
+			view := newTestTUI(svc)
 			view.stopActiveSessionsRefresh()
 			view.serverList.UpdateServers(svc.servers)
 
@@ -218,7 +218,7 @@ func TestHandleServerSaveFeedbackWithActiveSearchFilter(t *testing.T) {
 	svc := &sessionService{
 		servers: []domain.Server{{Alias: "prod-web", Host: "10.0.0.1"}},
 	}
-	view := newTestTUI(svc, Options{})
+	view := newTestTUI(svc)
 	view.stopActiveSessionsRefresh()
 	view.showSearchBar()
 	view.searchBar.SetText("prod")
@@ -239,7 +239,7 @@ func TestRefreshAndThemeToggleDoNotSynchronouslyQueryActiveSessions(t *testing.T
 	svc := &sessionService{
 		servers: []domain.Server{{Alias: "prod", Host: "10.0.0.1"}},
 	}
-	view := newTestTUI(svc, Options{})
+	view := newTestTUI(svc)
 	view.stopActiveSessionsRefresh()
 	view.sessions.SetSessions([]domain.ActiveSession{{PID: 42, Alias: "prod"}})
 

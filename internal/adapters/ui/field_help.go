@@ -105,10 +105,10 @@ var fieldHelpData = map[string]FieldHelp{
 	},
 	"Host": {
 		Field:       "Host",
-		Description: "The real hostname or IP address to connect to. Can be a domain name or IP address.",
+		Description: "The real hostname or IP address to connect to. If omitted, OpenSSH uses the Alias (or inherited Host * HostName).",
 		Syntax:      "hostname | ip_address",
 		Examples:    []string{"example.com", "192.168.1.100", "2001:db8::1"},
-		Default:     "(required)",
+		Default:     "Alias (or inherited)",
 		Category:    "Basic",
 	},
 	"Port": {
