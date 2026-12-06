@@ -291,7 +291,11 @@ func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
 		case "sendenv":
 			server.SendEnv = append(server.SendEnv, node.Value)
 		case "setenv":
-			server.SetEnv = append(server.SetEnv, node.Value)
+			// OpenSSH SetEnv is first-directive-wins and accepts multiple
+			// space-separated KEY=VALUE entries on a single line.
+			if len(server.SetEnv) == 0 {
+				server.SetEnv = append(server.SetEnv, parseSSHConfigSetEnv(node.Value)...)
+			}
 		}
 	}
 }
@@ -426,4 +430,56 @@ func (r *Repository) convertConfigForwardToCLIFormat(forward string) string {
 	default:
 		return trimmed
 	}
+}
+
+// parseSSHConfigSetEnv splits an OpenSSH SetEnv directive value into unquoted
+// KEY=VALUE entries matching OpenSSH argv_split quoting/escaping semantics.
+func parseSSHConfigSetEnv(input string) []string {
+	var result []string
+	var cur strings.Builder
+	var quote byte
+	inToken := false
+
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				continue
+			}
+			if quote == '"' && ch == '\\' && i+1 < len(input) && (input[i+1] == '"' || input[i+1] == '\\') {
+				i++
+				cur.WriteByte(input[i])
+				continue
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		switch ch {
+		case ' ', '\t':
+			if inToken {
+				result = append(result, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '"', '\'':
+			quote = ch
+			inToken = true
+		case '\\':
+			if i+1 < len(input) && strings.ContainsRune(" \t\"'\\", rune(input[i+1])) {
+				i++
+				cur.WriteByte(input[i])
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+		default:
+			cur.WriteByte(ch)
+			inToken = true
+		}
+	}
+	if inToken {
+		result = append(result, cur.String())
+	}
+	return result
 }

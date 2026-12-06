@@ -1690,6 +1690,9 @@ func formatSetEnvList(items []string) string {
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
+		if item == "" {
+			continue
+		}
 		if strings.ContainsAny(item, " \t\"'") {
 			escaped := strings.ReplaceAll(item, `\`, `\\`)
 			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
@@ -1731,6 +1734,14 @@ func parseSetEnvList(input string) []string {
 			}
 		case '"', '\'':
 			quote = ch
+			inToken = true
+		case '\\':
+			if i+1 < len(input) && strings.ContainsRune(" \t\"'\\", rune(input[i+1])) {
+				i++
+				cur.WriteByte(input[i])
+			} else {
+				cur.WriteByte(ch)
+			}
 			inToken = true
 		default:
 			cur.WriteByte(ch)

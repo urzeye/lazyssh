@@ -757,3 +757,76 @@ Match host *.internal
 		t.Fatalf("renamed host was shadowed by wildcard: %+v", after[0])
 	}
 }
+
+func TestSetEnvQuotingMultiVarAndFirstMatchRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config")
+	metaPath := filepath.Join(dir, "metadata.json")
+	initial := `Host app
+    HostName 10.30.0.1
+    SetEnv FOO=bar NO_PROXY=localhost,127.0.0.1 "MSG=hello world" INLINE="two words" "Q=say \"hi\""
+    SetEnv IGNORED=later
+
+Host inherit
+    HostName 10.30.0.2
+
+Host *
+    SetEnv GLOBAL="from wildcard"
+`
+	if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), configPath, metaPath)
+	servers, err := repo.ListServers()
+	if err != nil || len(servers) != 2 {
+		t.Fatalf("ListServers() = %+v, %v", servers, err)
+	}
+	byAlias := map[string]domain.Server{servers[0].Alias: servers[0], servers[1].Alias: servers[1]}
+
+	wantApp := []string{"FOO=bar", "NO_PROXY=localhost,127.0.0.1", "MSG=hello world", "INLINE=two words", `Q=say "hi"`}
+	if !slices.Equal(byAlias["app"].SetEnv, wantApp) {
+		t.Fatalf("app.SetEnv = %#v, want %#v", byAlias["app"].SetEnv, wantApp)
+	}
+	if !slices.Equal(byAlias["inherit"].SetEnv, []string{"GLOBAL=from wildcard"}) {
+		t.Fatalf("inherit.SetEnv = %#v, want [GLOBAL=from wildcard]", byAlias["inherit"].SetEnv)
+	}
+
+	declared, err := repo.GetHostConfig(byAlias["app"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := declared
+	updated.SetEnv = []string{"NO_PROXY=a,b", "MSG=hello world", `Q=it's "ok"`}
+	if err := repo.UpdateServer(declared, updated); err != nil {
+		t.Fatalf("UpdateServer() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := `    SetEnv NO_PROXY=a,b "MSG=hello world" "Q=it's \"ok\""`
+	if !strings.Contains(string(raw), wantLine) {
+		t.Fatalf("saved config missing %q:\n%s", wantLine, raw)
+	}
+	if strings.Contains(string(raw), "IGNORED=later") {
+		t.Fatalf("stale duplicate SetEnv line was not cleaned up:\n%s", raw)
+	}
+
+	if sshPath, err := exec.LookPath("ssh"); err == nil {
+		out, err := exec.Command(sshPath, "-G", "-F", configPath, "app").CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh -G app failed: %v\n%s", err, out)
+		}
+		outText := string(out)
+		for _, want := range []string{"setenv NO_PROXY=a,b", "setenv MSG=hello world", `setenv Q=it's "ok"`} {
+			if !strings.Contains(outText, want) {
+				t.Fatalf("ssh -G missing %q:\n%s", want, outText)
+			}
+		}
+		if strings.Contains(outText, "GLOBAL=") {
+			t.Fatalf("Host * SetEnv unexpectedly leaked into app:\n%s", outText)
+		}
+	}
+}

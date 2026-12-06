@@ -87,6 +87,12 @@ func ParseSSHCommand(text string) (domain.Server, error) {
 						return domain.Server{}, fmt.Errorf("-o requires Key=Value")
 					}
 					key, value = value[:pos], strings.TrimSpace(strings.TrimLeft(value[pos:], "= \t"))
+					if strings.EqualFold(key, "localforward") || strings.EqualFold(key, "remoteforward") {
+						value, err = normalizeConfigForwardToCLI(value)
+						if err != nil {
+							return domain.Server{}, err
+						}
+					}
 				}
 				if err := applyPastedSSHOption(&server, key, value); err != nil {
 					return domain.Server{}, err
@@ -234,11 +240,18 @@ func applyPastedSSHOption(server *domain.Server, key, value string) error {
 		}
 		return nil
 	}
-	multi := map[string]*[]string{"identityfile": &server.IdentityFiles, "localforward": &server.LocalForward, "remoteforward": &server.RemoteForward, "dynamicforward": &server.DynamicForward, "sendenv": &server.SendEnv, "setenv": &server.SetEnv}
-	if field, ok := multi[key]; ok {
-		if key == "localforward" || key == "remoteforward" {
-			value = strings.Join(strings.Fields(value), ":")
+	if key == "setenv" {
+		parsed := parseSetEnvList(value)
+		if len(parsed) == 0 {
+			return fmt.Errorf("SSH option %s has an empty value", key)
 		}
+		if len(server.SetEnv) == 0 {
+			server.SetEnv = parsed
+		}
+		return nil
+	}
+	multi := map[string]*[]string{"identityfile": &server.IdentityFiles, "localforward": &server.LocalForward, "remoteforward": &server.RemoteForward, "dynamicforward": &server.DynamicForward, "sendenv": &server.SendEnv}
+	if field, ok := multi[key]; ok {
 		*field = append(*field, value)
 		return nil
 	}
@@ -272,6 +285,29 @@ func applyPastedSSHOption(server *domain.Server, key, value string) error {
 		*field = value
 	}
 	return nil
+}
+
+// normalizeConfigForwardToCLI converts OpenSSH -o LocalForward/RemoteForward
+// whitespace-separated config specs (preserving quoted Unix socket paths with
+// spaces) into the CLI colon format stored on domain.Server.
+func normalizeConfigForwardToCLI(value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	tokens, err := splitForwardTokens(value)
+	if err != nil {
+		return "", err
+	}
+	switch len(tokens) {
+	case 0:
+		return "", nil
+	case 1:
+		return tokens[0], nil
+	case 2:
+		return tokens[0] + ":" + tokens[1], nil
+	default:
+		return "", fmt.Errorf("invalid forward specification %q", value)
+	}
 }
 
 func splitSSHCommand(text string) ([]string, error) {

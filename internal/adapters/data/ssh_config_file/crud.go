@@ -267,8 +267,8 @@ func (r *Repository) updateHostNodes(host *ssh_config.Host, newServer domain.Ser
 	}
 
 	host.Nodes = removeNodesByKey(host.Nodes, "SetEnv")
-	for _, env := range newServer.SetEnv {
-		r.addKVNodeIfNotEmpty(host, "SetEnv", env)
+	if formatted := formatSSHConfigSetEnv(newServer.SetEnv); formatted != "" {
+		r.addKVNodeIfNotEmpty(host, "SetEnv", formatted)
 	}
 }
 
@@ -392,10 +392,32 @@ func quoteSSHConfigValue(value string) string {
 	if value == "" {
 		return ""
 	}
-	if strings.ContainsAny(value, " \t") {
-		return `"` + value + `"`
+	if strings.ContainsAny(value, " \t\"") {
+		escaped := strings.ReplaceAll(value, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		return `"` + escaped + `"`
 	}
 	return value
+}
+
+func formatSSHConfigSetEnv(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		if strings.ContainsAny(item, " \t\"'") {
+			escaped := strings.ReplaceAll(item, `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			out = append(out, `"`+escaped+`"`)
+		} else {
+			out = append(out, item)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 func isAllDigits(s string) bool {

@@ -420,8 +420,8 @@ func addEnvironmentOptions(parts *[]string, s domain.Server) {
 	for _, env := range s.SendEnv {
 		addQuotedOption(parts, "SendEnv", env)
 	}
-	for _, env := range s.SetEnv {
-		addQuotedOption(parts, "SetEnv", env)
+	if setEnv := formatSetEnvList(s.SetEnv); setEnv != "" {
+		addQuotedOption(parts, "SetEnv", setEnv)
 	}
 }
 

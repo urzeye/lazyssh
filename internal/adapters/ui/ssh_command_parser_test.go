@@ -293,3 +293,33 @@ func TestPastedFlagsPreserveOpenSSHPrecedence(t *testing.T) {
 		t.Fatalf("flag precedence changed: %+v", server)
 	}
 }
+
+func TestPastedSpacedSocketForwardsAndSetEnv(t *testing.T) {
+	server, err := ParseSSHCommand(`ssh -L '/tmp/my app.sock:127.0.0.1:80' -L '/tmp/a b/l.sock:/tmp/c d/r.sock' -R '9090:/tmp/my app/r.sock' -o 'LocalForward="/tmp/opt app.sock" localhost:8080' -o 'SetEnv=FOO=bar "MSG=hello world"' -o 'SetEnv=IGNORED=1' example`)
+	if err != nil {
+		t.Fatalf("ParseSSHCommand failed: %v", err)
+	}
+	wantLocal := []string{
+		"/tmp/my app.sock:127.0.0.1:80",
+		"/tmp/a b/l.sock:/tmp/c d/r.sock",
+		"/tmp/opt app.sock:localhost:8080",
+	}
+	if !slices.Equal(server.LocalForward, wantLocal) {
+		t.Fatalf("LocalForward = %#v, want %#v", server.LocalForward, wantLocal)
+	}
+	if !slices.Equal(server.RemoteForward, []string{"9090:/tmp/my app/r.sock"}) {
+		t.Fatalf("RemoteForward = %#v", server.RemoteForward)
+	}
+	if !slices.Equal(server.SetEnv, []string{"FOO=bar", "MSG=hello world"}) {
+		t.Fatalf("SetEnv = %#v, want [FOO=bar MSG=hello world]", server.SetEnv)
+	}
+
+	singleQuoted, err := ParseSSHCommand(`ssh -o 'SetEnv="MSG=hello world"' example`)
+	if err != nil || !slices.Equal(singleQuoted.SetEnv, []string{"MSG=hello world"}) {
+		t.Fatalf("single quoted SetEnv = %#v, err=%v", singleQuoted.SetEnv, err)
+	}
+
+	if _, err := ParseSSHCommand(`ssh -o 'LocalForward=8080 /tmp/my app.sock' example`); err == nil {
+		t.Fatal("unquoted multi-space -o LocalForward should be rejected")
+	}
+}

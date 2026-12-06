@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // fieldValidator contains validation rules for SSH configuration fields
@@ -393,8 +394,10 @@ func validateForwardHost(host string) error {
 	if host == "" {
 		return fmt.Errorf("host is required")
 	}
-	if strings.ContainsAny(host, " \t\r\n\x00") {
-		return fmt.Errorf("host cannot contain whitespace or control characters")
+	for _, r := range host {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("host cannot contain whitespace or control characters")
+		}
 	}
 	if isValidIPAddress(host) {
 		return nil
@@ -595,29 +598,52 @@ func validateForwardEndpoint(spec string, isTarget, isRemote bool) error {
 	return validateBindPort(spec, isRemote)
 }
 
+func isUnquotedConfigEndpoint(spec string) bool {
+	return !isUnixSocketPath(spec) || !strings.Contains(spec, ":")
+}
+
+func validateConfigForwardPair(source, target string, isRemote bool) error {
+	if err := validateForwardEndpoint(source, false, isRemote); err != nil {
+		return err
+	}
+	return validateForwardEndpoint(target, true, isRemote)
+}
+
 func validateForwardSpec(fwd string, isRemote bool) error {
 	tokens, err := splitForwardTokens(fwd)
 	if err != nil {
 		return err
 	}
-	if len(tokens) == 2 {
-		if err := validateForwardEndpoint(tokens[0], false, isRemote); err != nil {
-			return err
-		}
-		return validateForwardEndpoint(tokens[1], true, isRemote)
-	}
-	if len(tokens) != 1 {
+	if len(tokens) == 0 {
 		return fmt.Errorf("invalid forward specification")
 	}
 
-	parts, err := splitColonOutsideBrackets(tokens[0])
+	if strings.ContainsAny(fwd, `"'`) {
+		if len(tokens) != 2 {
+			return fmt.Errorf("invalid forward specification")
+		}
+		return validateConfigForwardPair(tokens[0], tokens[1], isRemote)
+	}
+
+	if len(tokens) == 2 &&
+		isUnquotedConfigEndpoint(tokens[0]) &&
+		isUnquotedConfigEndpoint(tokens[1]) &&
+		validateConfigForwardPair(tokens[0], tokens[1], isRemote) == nil {
+		return nil
+	}
+
+	return validateColonForwardSpec(fwd, isRemote)
+}
+
+func validateColonForwardSpec(fwd string, isRemote bool) error {
+	parts, err := splitColonOutsideBrackets(fwd)
 	if err != nil {
 		return err
 	}
 	switch len(parts) {
 	case 1:
 		if isRemote {
-			return validateBindPort(tokens[0], true)
+			return validateBindPort(fwd, true)
 		}
 	case 2:
 		if isUnixSocketPath(parts[0]) && isUnixSocketPath(parts[1]) {
@@ -633,7 +659,7 @@ func validateForwardSpec(fwd string, isRemote bool) error {
 			return validateSocketPath(parts[1])
 		}
 		if isRemote && !isUnixSocketPath(parts[0]) {
-			return validateBindPort(tokens[0], true)
+			return validateBindPort(fwd, true)
 		}
 	case 3:
 		if isUnixSocketPath(parts[0]) {
