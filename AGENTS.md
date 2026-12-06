@@ -55,18 +55,17 @@ internal/
     services/
       server_service.go                     # Fuzzy ranking, core validation, native ssh/sftp execution, port-forward lifecycle, Ping
       active_sessions.go                    # SSH client process parsing & formatting
-      active_sessions_{linux,unix,windows}.go # OS-specific process listing (/proc, ps, PowerShell CIM)
-      sysprocattr_{unix,windows}.go         # OS-specific background process detachment (Setsid on Unix)
+      active_sessions_{linux,darwin,unix,windows}.go # OS-specific process listing (/proc, macOS sysctl, ps, Toolhelp32 + PowerShell CIM)
+      sysprocattr_{unix,windows}.go         # OS-specific background process detachment (Setsid on Unix, CREATE_NEW_PROCESS_GROUP on Windows)
   adapters/
     data/ssh_config_file/
-      ssh_config_file_repo.go               # Repository CRUD, host-local GetHostConfig, read-only & managed-mode guards
+      ssh_config_file_repo.go               # Repository CRUD, host-local GetHostConfig, read-only, split-host & managed-mode guards
       include.go                            # Recursive Include flattening (relative paths under ~/.ssh), OpenSSH evaluation order, cycle/depth limits
-      config_io.go                          # Deferred Include decode, negated pattern restoration, atomic symlink-safe save
-      crud.go                               # Host insertion before wildcards, Match-safe node updates, forward format conversion
-      mapper.go                             # Effective single/multi-value resolution & host-local KV-to-domain mapping
+      config_io.go                          # CRLF normalization, deferred Include decode, negated pattern restoration, atomic symlink-safe save
+      crud.go                               # Host insertion/repositioning before wildcards, Match-safe node updates, TCP/Unix socket forward conversion
+      mapper.go                             # Unified sshSingleOptions table, effective single/multi-value resolution & proxy precedence
       metadata_manager.go                   # ~/.lazyssh/metadata.json (tags, pins, ssh_count, last_seen)
-      backup.go                             # One-time .original.backup + rolling 10 timestamped backups
-      file_system.go                        # FileSystem abstraction for deterministic testing
+      backup.go                             # ~/.lazyssh/backups/ path-hashed .original.backup + rolling 10 timestamped backups
     ui/
       tui.go                                # App lifecycle, layout, theme/sort init, 10s active-sessions ticker, UI state save/restore
       handlers.go                           # Global keybindings, modals, async ping/refresh/forwarding, interactive session suspend
@@ -82,59 +81,65 @@ internal/
 **Runtime local state files** (all under `~/.lazyssh/`):
 - `metadata.json`: tags, pin timestamps, SSH counts, last-seen timestamps (mode `0600`).
 - `settings.json`: persisted UI sort mode and dark/light theme (mode `0600`).
+- `backups/`: path-hashed SSH config backups (`<name>-<hash>.original.backup` and up to 10 rolling `<name>-<hash>-<unix-ms>-lazyssh.backup`; dir `0700`, files `0600`).
 - `lazyssh.log`: structured debug logs.
 
 ## Core Invariants & Gotchas
 
 ### 1. OpenSSH Config Parsing, Resolution & Safe Writes (`internal/adapters/data/ssh_config_file`)
-- **Always decode through `decodeConfig` (`config_io.go`)**: It temporarily rewrites `Include` keys (`__lazyssh_include_` prefix) before calling `ssh_config.Decode` so the upstream library does not eagerly glob/read files (which breaks on directories, deep cycles, or conditional `Match` includes), then restores keys and lets `flattenConfig` (`include.go`) expand includes in OpenSSH evaluation order (up to `maxIncludeDepth = 16`, with cycle detection). Relative `Include` paths resolve against `~/.ssh` (or `/etc/ssh` for `/etc/ssh/ssh_config`, matching OpenSSH `ssh -F`), falling back to the main config directory only if `os.UserHomeDir()` fails.
+- **Always decode through `decodeConfig` (`config_io.go`)**: It normalizes CRLF to LF (preventing spurious blank lines in upstream `ssh_config`) and temporarily rewrites `Include` keys (`__lazyssh_include_` prefix) before calling `ssh_config.Decode` so the upstream library does not eagerly glob/read files (which breaks on directories, deep cycles, or conditional `Match` includes), then restores keys and lets `flattenConfig` (`include.go`) expand includes in OpenSSH evaluation order (up to `maxIncludeDepth = 16`, with cycle detection). Relative `Include` paths resolve against `~/.ssh` (or `/etc/ssh` for `/etc/ssh/ssh_config`, matching OpenSSH `ssh -F`), falling back to the main config directory only if `os.UserHomeDir()` fails.
 - **Preserve negated host patterns**: `ssh_config.Decode` strips `!` from `Pattern.Str`; `decodeConfig` restores leading `!` so round-trip saves do not corrupt `Host !foo` blocks.
-- **Respect `Match` boundaries on every write**: `ssh_config` attaches `Match` directives to the preceding `Host`'s `Nodes` slice. All host node edits, insertions, removals, and host deletions (`crud.go`) must respect `matchBoundaryIndex` and preserve trailing `Match` sections. On reads (`include.go`), unconditional `Match all` resumes global scope while conditional `Match` blocks are safely skipped.
+- **Respect `Match` boundaries on every write**: `ssh_config` attaches `Match` directives to the preceding `Host`'s `Nodes` slice. All host node edits, insertions, removals, host renames/repositioning, and host deletions (`crud.go`) must respect `matchBoundaryIndex` and preserve trailing `Match` sections. On reads (`include.go`), unconditional `Match all` resumes global scope while conditional `Match` blocks are safely skipped.
 - **Preserve OpenSSH first-match precedence**:
-  - `insertHost` places newly added hosts before matching wildcard/default blocks (e.g., `Host *`).
-  - `updateHostNodes` updates single-value directives from an ordered slice (never an unordered map) and normalizes deprecated aliases (`PubkeyAcceptedKeyTypes`, `HostbasedKeyTypes`, `HostbasedAcceptedKeyTypes`, `ChallengeResponseAuthentication`) in place.
-  - Maintain explicit `ProxyJump` vs `ProxyCommand` ordering, including explicit `ProxyJump none` alongside `ProxyCommand`.
-- **Atomic, symlink-safe writes and backups**: `saveConfig` resolves symlinks via `resolvedWriteConfigPath` (so dotfiles symlinks are never replaced with regular files), writes to a same-directory temp file with `0600` permissions, calls `Sync()`, maintains `<name>.original.backup` plus up to 10 rolling `<name>-<unix-ms>-lazyssh.backup` files, and replaces via `os.Rename`.
-- **Read/write separation in Managed & Read-Only modes**:
+  - `insertHost` places newly added hosts before matching wildcard/default blocks (e.g., `Host *`); renaming a host via `UpdateServer` calls `repositionHostIfShadowed` to move it ahead of any earlier matching wildcard block while leaving trailing `Match` sections in place.
+  - `sshSingleOptions` (`mapper.go`) is the single ordered source of truth for all 59 single-value directives, driving both reads (`applyNodes`) and writes (`updateHostNodes` / `setHostOptionGroup`), updating canonical or deprecated aliases (`PubkeyAcceptedKeyTypes`, `HostbasedKeyTypes`, `HostbasedAcceptedKeyTypes`, `ChallengeResponseAuthentication`) in place and pruning redundant duplicates.
+  - Maintain explicit `ProxyJump` vs `ProxyCommand` ordering, including explicit `ProxyJump none` alongside `ProxyCommand`; effective display resolves OpenSSH first-match proxy precedence via `resolveEffectiveProxyPrecedence`.
+  - Forward converters (`convertCLIForwardToConfigFormat` / `convertConfigForwardToCLIFormat`) preserve TCP, Unix domain socket, and single-argument `RemoteForward` SOCKS specs (including quoted paths with spaces).
+- **Atomic, symlink-safe writes and isolated backups**: `saveConfig` resolves symlinks via `resolvedWriteConfigPath` (including dangling symlinks, so dotfiles symlinks are never replaced with regular files), writes to a same-directory temp file with `0600` permissions, calls `Sync()`, writes backups into `~/.lazyssh/backups/` (or `<dir(metadataPath)>/backups/`) keyed by `<basename>-<12-hex-sha256>` (`<key>.original.backup` plus up to 10 rolling `<key>-<unix-ms>-lazyssh.backup` files, keeping backups out of `~/.ssh` so `Include` globs never load them), and replaces via `os.Rename`.
+- **Read/write separation, Managed & Split-Host Read-Only Guards**:
   - `GetConfigFile()` always returns `readConfigPath` (the root config passed to `ssh`/`sftp`/`scp` via `-F`).
-  - In managed mode, only hosts defined in `writeConfigPath` are writable (`Readonly == false`); earlier read-only included definitions must not shadow writable ownership, while effective values still resolve in full OpenSSH order.
+  - Ownership follows OpenSSH first-match order: in managed mode, only single-block hosts whose first definition is in `writeConfigPath` are writable (`Readonly == false`); hosts first defined in read-only files stay read-only (`Readonly == true`), while effective values still resolve in full OpenSSH order.
+  - `AddServer` in managed mode checks that `writeConfigPath` is included by `readConfigPath` (by direct path or matching glob, even before the file exists on disk) and returns an actionable `Include` error otherwise.
+  - **Split-host protection (`ReadonlyReason`)**: Pure single-block synonym groups remain combined, whereas aliases declared across multiple `Host` blocks (or sharing a block with a split alias) are expanded per alias and marked `Readonly = true` with `ReadonlyReason = "split across multiple Host blocks"`. Both `UpdateServer` and `DeleteServer` re-verify `len(hosts) == 1 && !hostSharesSplitAlias` before writing. UI views (`ServerDetails` `Editable:` line and `readonlyNotice` status messages) surface `ReadonlyReason`; `Clone` (`C`) clears `Readonly`/`ReadonlyReason` to create an editable standalone copy.
   - `UpdateTags` and `SetPinned` write **only** to `metadata.json` and must never rewrite SSH config files. `UpdateTags` enforces read-only restrictions; `SetPinned` remains allowed in read-only mode.
 - **Separate effective display from host-local edits**: `ListServers` resolves the full inherited OpenSSH effective view for display, while Edit/Clone reads only the host block's own explicit directives (via `GetHostConfig`) so inherited `Host *` defaults and multi-value options are never baked into individual host blocks.
 
 ### 2. System OpenSSH Execution, Import Parser & SCP
-- **No credential storage & no shell execution**: Invoke `ssh`/`sftp` directly via `exec.Command` with `--` before the host alias. Never execute clipboard text; `ParseSSHCommand` must remain a pure lexical parser that rejects shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), unsupported flags (including `-F`), and URI passwords.
-- **Interactive session diagnostics & exit codes**: `SSH`/`SFTP`/`SSHWithArgs` attach `os.Stdin`, `os.Stdout`, and `os.Stderr` directly to the child process (no stderr pipe or `WaitDelay`). Following `ssh(1)`, only launch errors or exit code `255` count as SSH connection failures (skipping `RecordSSH`); remote command exit codes `1..254` return directly to the TUI without pausing. On SSH connection failure or any SFTP error (unless `--exit-after-session` is set), the TUI prints a brief notice to stderr and waits for Enter inside `t.app.Suspend` before resuming the alternate screen. Direct CLI `-c` propagates `*exec.ExitError` exit codes directly without printing duplicate stderr.
+- **No credential storage & no shell execution**: Invoke `ssh`/`sftp` directly via `exec.Command` with `--` before the host alias. Never execute clipboard text; `ParseSSHCommand` uses platform-specific pure lexical splitters (`splitUnixSSHCommand` / `splitWindowsSSHCommand`) that reject shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), unsupported flags (including `-F`), and URI passwords.
+- **Interactive session diagnostics, forwarding & exit codes**: `SSH`/`SFTP`/`SSHWithArgs` attach `os.Stdin`, `os.Stdout`, and `os.Stderr` directly to the child process (no stderr pipe or `WaitDelay`). Following `ssh(1)`, only launch errors or exit code `255` count as SSH connection failures (skipping `RecordSSH`); remote command exit codes `1..254` return directly to the TUI without pausing. On SSH connection failure or any SFTP error (unless `--exit-after-session` is set), the TUI prints a brief notice to stderr and waits for Enter inside `t.app.Suspend` before resuming the alternate screen. Direct CLI `-c` propagates `*exec.ExitError` exit codes directly without printing duplicate stderr. Background port forwards (`StartForward`) pass `BatchMode=yes` and `ExitOnForwardFailure=yes`, capture bounded stderr (`limitedBuffer`), and wait 200ms to surface immediate startup failures.
 - **`RemoteCommand` percent-escaping boundary**:
   - Positional remote commands parsed by `ParseSSHCommand` escape literal `%` to `%%` (because CLI commands bypass OpenSSH config token expansion).
   - Explicit `-o RemoteCommand=...` retains OpenSSH `%` templates as-is.
   - `BuildSSHCommand` (`utils.go`) always emits `RemoteCommand` via `-o 'RemoteCommand=...'` so copy -> reimport round trips remain lossless.
 - **SCP command builder (`scp.go`)**:
   - Generates clean `scp -F <cfg> [-r] -- <src> <dst>` commands with zero subprocess probing (no `scp -h` scraping), plus an optional `Legacy SCP (-O)` checkbox for older servers.
+  - When `Legacy SCP (-O)` is enabled, `escapeLegacySCPRemotePath` backslash-escapes remote whitespace and shell metacharacters while keeping leading `~` / `~/` expandable on the remote server.
   - Expands local `~` locally while preserving trailing path separators; keeps remote `~` unexpanded for the remote server; prefixes relative non-Windows local paths containing `:` with `./`.
-  - Quotes arguments only when needed: POSIX single quotes on Unix, clean double quotes (with `filepath.ToSlash` on local/config paths) on Windows so commands remain readable and work in PowerShell, `cmd.exe`, and Git Bash.
+  - Quotes arguments only when needed: POSIX single quotes on Unix, clean double quotes (with `\` -> `/` on local/config paths) on Windows; `formatSCPPreview` appends a PowerShell quoting note on Windows when `$` or `` ` `` appears.
 
 ### 3. TUI Threading, Escaping & UX Contracts (`internal/adapters/ui`)
-- **UI thread safety**: Any background goroutine (ping, async refresh, background port forward, async active sessions refresh) must update widgets inside `t.app.QueueUpdateDraw(...)` and guard against shutdown (`t.stopped`). Never call `ListActiveSessions()` synchronously on the UI thread (startup, session exit, forwarding changes, and the 10s ticker all use `refreshActiveSessionsFromBackground` with `activeSessionsInProgress`).
-- **Transient status messages**: Use `showStatusTemp` / `showStatusTempColor`, which guard reset timers with atomic `statusSeq` so older timers never clear newer messages.
-- **Always escape dynamic text for `tview`**: Widgets with `SetDynamicColors(true)` (`ServerDetails`, `ActiveSessions`, `ServerList`, status bar, `tview.Modal`) interpret `[...]` as color tags. Wrap dynamic values (aliases, hosts, errors, tags, forwards like `[::1]:1080`) with `tview.Escape(...)`.
-- **Preserve user state on errors & focus**:
+- **UI thread safety**: Any background goroutine (ping, async refresh, background port forward, async active sessions refresh) must dispatch widget updates through `t.queueUI(...)` (which guards against nil app and shutdown via `t.stopped` both before and inside `t.app.QueueUpdateDraw(...)`), while `t.shutdown()` marks `t.stopped` and closes the ticker channel on exit. Never call `ListActiveSessions()` synchronously on the UI thread: startup, session exit, forwarding changes, and the 10s ticker all use `refreshActiveSessionsFromBackground`, coalescing concurrent triggers with `activeSessionsInProgress` + `activeSessionsPending` (releasing the lock before `queueUI`) and dropping stale snapshots via monotonically increasing `activeSessionsSeq` (also advanced by manual `r` refresh).
+- **Transient status messages**: Use `showStatusTemp` / `showStatusTempColor`, which guard reset timers with atomic `statusSeq` and update the UI through `t.queueUI(...)` so older timers never clear newer messages.
+- **Always escape dynamic text for `tview`**: Widgets with `SetDynamicColors(true)` (`ServerDetails`, `ActiveSessions`, `ServerList`, `AppHeader` badges, status bar, `tview.Modal`) interpret `[...]` as color tags. Wrap dynamic values (aliases, hosts, errors, tags, `ReadonlyReason`, forwards like `[::1]:1080`) with `tview.Escape(...)`.
+- **Preserve user state on errors, search & forms**:
   - Save failures in Add/Edit/Tags/Port-Forward/SCP forms must return to the same form instance when the error modal closes, never discarding user input.
   - Global single-key shortcuts must not fire when `t.searchBar.HasFocus()` is true (including after mouse click focus).
+  - Search & focus UX: starting with `[filter]` / `--filter` keeps the search bar visible while focusing `serverList`; inside the search bar, `Enter` keeps a non-empty filter and focuses `serverList` (collapsing if empty), `Esc` (inside search or globally while visible) clears and collapses the bar, `↓` focuses `serverList` on index `0` without skipping the top match, and `↑` moves up / wraps to the last match.
   - Changing the search query selects index `0` (top fuzzy match); background refresh preserves current selection and ignores stale results if the query changed mid-flight.
+  - `ServerForm` tracks fields via `inputs` / `dropdowns` maps; `addDropDownWithHelp` preserves unknown existing config values instead of silently overwriting them; `SetEnv` uses space-separated quoted tokens (`formatSetEnvList` / `parseSetEnvList`).
 
 ### 4. Checklist: Adding or Modifying an SSH Config Field
 SSH options are wired across multiple layers. When adding or renaming a supported directive, update **all** applicable locations and add round-trip tests:
 1. `internal/core/domain/server.go` (`Server` struct field)
-2. `internal/adapters/data/ssh_config_file/mapper.go` (`effectiveSingleValueGroups` or `effectiveMultiValueKeys`, plus `map*Config`)
-3. `internal/adapters/data/ssh_config_file/crud.go` (`updateHostNodes` ordered slice or multi-value block, plus `getProperKeyCase`)
-4. `internal/adapters/ui/defaults.go` (`SSHFieldDefaults`, `GetFieldPlaceholder`)
-5. `internal/adapters/ui/field_help.go` (`fieldHelpData`, `formatDefaultValue` if special)
-6. `internal/adapters/ui/validation.go` (validator & `fieldOrder` if validated)
-7. `internal/adapters/ui/server_form.go` (form item creation, prefill/load, value extraction on save)
-8. `internal/adapters/ui/server_details.go` (details panel display group)
-9. `internal/adapters/ui/utils.go` (`BuildSSHCommand`)
-10. `internal/adapters/ui/ssh_command_parser.go` (flag / `-o` option parsing)
-11. `internal/adapters/ui/clone.go` (`slices.Clone` if the field is a slice)
+2. `internal/adapters/data/ssh_config_file/mapper.go` (add to the unified `sshSingleOptions` ordered slice for single-value directives — driving both `applyNodes` reads and `crud.go` `updateHostNodes` writes — or add to the multi-value switch in `applyNodes` plus `crud.go` `updateHostNodes`)
+3. `internal/adapters/ui/defaults.go` (`SSHFieldDefaults`, `GetFieldPlaceholder`)
+4. `internal/adapters/ui/field_help.go` (`fieldHelpData`, `formatDefaultValue` if special)
+5. `internal/adapters/ui/validation.go` (`buildFieldValidators` & `fieldOrder` in `GetAllErrors` if validated; keep aligned with `internal/core/services/server_service.go` `validateServer` if core-validated)
+6. `internal/adapters/ui/server_form.go` (`ServerFormData`, `getDefaultValues`, `create*Form` via `addInputFieldWithHelp`/`addValidatedInputField`/`addDropDownWithHelp` populating `inputs`/`dropdowns` maps, `getFormData`, `dataToServer`, and `validateAllFields` if validated)
+7. `internal/adapters/ui/server_details.go` (details panel display group)
+8. `internal/adapters/ui/utils.go` (`BuildSSHCommand`)
+9. `internal/adapters/ui/ssh_command_parser.go` (flag / `-o` option parsing)
+10. `internal/adapters/ui/clone.go` (`slices.Clone` if the field is a slice)
 
 ## Code Style, Licensing & Cross-Platform Rules
 
@@ -156,11 +161,11 @@ SSH options are wired across multiple layers. When adding or renaming a supporte
   ```
 - **Linters (`.golangci.yml`)**: Enforces `gofmt`, `goimports`, `govet`, `staticcheck`, `gocritic` (diagnostic/experimental/opinionated/performance/style), `gosec`, `errorlint`, `exhaustive`, `prealloc`, `revive` (`comment-spacings`), `misspell` (US English), `nolintlint`, `unparam`, `unused`, etc. (`internal/*` excludes `dupl`/`lll`; `*_test.go` excludes `dupl`/`errcheck`/`goconst`/`gocyclo`/`gosec`.)
 - **Linter suppression**: When suppressing `gosec` (e.g., `G204` for OpenSSH exec or `G304` for controlled paths) or `nolint`, include a brief justification comment (e.g., `// #nosec G204 -- ...` or `//nolint:exhaustive // ...`).
-- **Cross-platform builds**: Keep OS-specific implementations isolated with build tags (`linux`, `!windows && !linux`, `windows`) and verify `linux`, `darwin`, and `windows` builds when touching process/path/command handling.
+- **Cross-platform builds**: Keep OS-specific implementations isolated with build tags (e.g. `linux`, `darwin`, `!windows && !linux && !darwin`, `!windows`, `windows`) and verify `linux`, `darwin`, and `windows` builds when touching process/path/command handling.
 
 ## Testing Conventions
 
-- **Never depend on real user configs or remote hosts**: Use `t.TempDir()`, injectable hooks (`FileSystem`, `sshCommand`, `sftpCommand`, `waitAfterSessionError`), simulated terminals (`tcell.NewSimulationScreen`), or test-binary subprocess helpers (see `TestSessionExitCodeHelper` in `internal/adapters/ui/session_test.go`).
+- **Never depend on real user configs or remote hosts**: Use `t.TempDir()`, injectable hooks (`sshCommand`, `sshCommandContext`, `sftpCommand`, `waitAfterSessionError`), simulated terminals (`tcell.NewSimulationScreen`), or test-binary subprocess helpers (see `TestSessionExitCodeHelper` in `internal/adapters/ui/session_test.go`).
 - **Isolate home directory on both Unix and Windows**: Whenever code reads `os.UserHomeDir()`, set **both**:
   ```go
   t.Setenv("HOME", home)
