@@ -15,7 +15,12 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/urzeye/lazyssh/internal/core/domain"
@@ -61,4 +66,45 @@ func TestCLIRejectsConflictingSelection(t *testing.T) {
 			t.Errorf("accepted %v", args)
 		}
 	}
+}
+
+func TestCLIExitHelper(_ *testing.T) {
+	codeStr := os.Getenv("LAZYSSH_CLI_TEST_EXIT_CODE")
+	if codeStr == "" {
+		return
+	}
+	code, err := strconv.Atoi(codeStr)
+	if err != nil {
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
+
+func TestHandleCommandError(t *testing.T) {
+	t.Run("exit error propagates code without re-printing to stderr", func(t *testing.T) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCLIExitHelper$")
+		cmd.Env = append(os.Environ(), "LAZYSSH_CLI_TEST_EXIT_CODE=42")
+		err := cmd.Run()
+		if err == nil {
+			t.Fatal("expected non-zero exit error")
+		}
+
+		var stderr bytes.Buffer
+		if code := handleCommandError(err, &stderr); code != 42 {
+			t.Fatalf("handleCommandError() = %d, want 42", code)
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr for ExitError, got %q", stderr.String())
+		}
+	})
+
+	t.Run("non-exit error prints message and returns 1", func(t *testing.T) {
+		var stderr bytes.Buffer
+		if code := handleCommandError(errors.New("no configured host"), &stderr); code != 1 {
+			t.Fatalf("handleCommandError() = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "no configured host") {
+			t.Fatalf("stderr = %q, want error message", stderr.String())
+		}
+	})
 }

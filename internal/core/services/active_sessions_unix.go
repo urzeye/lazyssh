@@ -17,10 +17,14 @@
 package services
 
 import (
+	"context"
 	"os/exec"
 	"os/user"
 	"strings"
+	"time"
 )
+
+const activeSessionsTimeout = 3 * time.Second
 
 func listProcesses() ([]processInfo, error) {
 	currentUser, err := user.Current()
@@ -28,8 +32,11 @@ func listProcesses() ([]processInfo, error) {
 		return nil, err
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), activeSessionsTimeout)
+	defer cancel()
+
 	// #nosec G204 -- currentUser.Username comes from the local OS account and scopes ps to this user.
-	out, err := exec.Command("ps", "-ww", "-U", currentUser.Username, "-o", "pid=,command=").Output()
+	out, err := exec.CommandContext(ctx, "ps", "-ww", "-U", currentUser.Username, "-o", "pid=,command=").Output()
 	if err != nil {
 		return nil, err
 	}

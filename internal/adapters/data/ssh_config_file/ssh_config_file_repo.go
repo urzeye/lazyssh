@@ -15,9 +15,8 @@
 package ssh_config_file
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
+	"slices"
 
 	"github.com/kevinburke/ssh_config"
 	"github.com/urzeye/lazyssh/internal/core/domain"
@@ -33,7 +32,6 @@ type Repository struct {
 	fileSystem      FileSystem
 	metadataManager *metadataManager
 	logger          *zap.SugaredLogger
-	sshCommand      func(context.Context, ...string) *exec.Cmd
 }
 
 // NewRepository creates a new SSH config repository.
@@ -76,10 +74,6 @@ func newRepositoryWithFS(
 		readOnly:        readOnly,
 		fileSystem:      fs,
 		metadataManager: newMetadataManager(metaDataPath, logger),
-		sshCommand: func(ctx context.Context, args ...string) *exec.Cmd {
-			// #nosec G204 -- fixed executable, direct arguments, offline config probe.
-			return exec.CommandContext(ctx, "ssh", args...)
-		},
 	}
 }
 
@@ -106,12 +100,49 @@ func (r *Repository) ListServers(query string) ([]domain.Server, error) {
 	return r.filterServers(servers, query), nil
 }
 
+// GetHostConfig returns the directives declared directly in a single host block
+// without merging inherited Host * or Include defaults.
+func (r *Repository) GetHostConfig(server domain.Server) (domain.Server, error) {
+	sourceFile := server.SourceFile
+	if sourceFile == "" {
+		sourceFile = r.writeConfigPath
+	}
+
+	cfg, err := r.loadConfigAt(sourceFile)
+	if err != nil {
+		return domain.Server{}, fmt.Errorf("failed to load config: %w", err)
+	}
+
+	host := r.findHostByAlias(cfg, server.Alias)
+	if host == nil {
+		return domain.Server{}, fmt.Errorf("server with alias '%s' not found", server.Alias)
+	}
+
+	aliases := slices.Clone(server.Aliases)
+	if len(aliases) == 0 {
+		aliases = []string{server.Alias}
+	}
+
+	declared := domain.Server{
+		Alias:         server.Alias,
+		Aliases:       aliases,
+		IdentityFiles: []string{},
+		SourceFile:    sourceFile,
+		Readonly:      server.Readonly || r.readOnly,
+	}
+	r.applyHostNodes(&declared, host)
+
+	metadata, err := r.metadataManager.loadAll()
+	if err != nil {
+		r.logger.Warnf("Failed to load metadata: %v", err)
+		return declared, nil
+	}
+	return r.mergeMetadata([]domain.Server{declared}, metadata)[0], nil
+}
+
 // AddServer adds a new server to the SSH config.
 func (r *Repository) AddServer(server domain.Server) error {
 	if err := r.ensureWritable("add servers"); err != nil {
-		return err
-	}
-	if err := r.validateSessionType(server.SessionType); err != nil {
 		return err
 	}
 
@@ -139,9 +170,6 @@ func (r *Repository) AddServer(server domain.Server) error {
 // UpdateServer updates an existing server in the SSH config.
 func (r *Repository) UpdateServer(server domain.Server, newServer domain.Server) error {
 	if err := r.ensureWritable("edit servers"); err != nil {
-		return err
-	}
-	if err := r.validateSessionType(newServer.SessionType); err != nil {
 		return err
 	}
 

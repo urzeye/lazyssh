@@ -17,15 +17,22 @@
 package services
 
 import (
+	"context"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
+const activeSessionsTimeout = 3 * time.Second
+
 func listProcesses() ([]processInfo, error) {
-	command := "Get-CimInstance Win32_Process -Filter \"Name = 'ssh.exe'\" | " +
+	ctx, cancel := context.WithTimeout(context.Background(), activeSessionsTimeout)
+	defer cancel()
+
+	const command = "Get-CimInstance Win32_Process -Filter \"Name = 'ssh.exe'\" | " +
 		"ForEach-Object { [string]$_.ProcessId + \"`t\" + $_.CommandLine }"
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command).Output()
+	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command).Output()
 	if err != nil {
 		return nil, err
 	}

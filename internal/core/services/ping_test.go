@@ -43,8 +43,8 @@ func TestPingUsesSelectedSSHConfig(t *testing.T) {
 		if !slices.Equal(args, want) {
 			t.Fatalf("ssh args = %q, want %q", args, want)
 		}
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHSessionHelper$")
-		cmd.Env = append(os.Environ(), "LAZYSSH_TEST_SESSION_HELPER=resolve", fmt.Sprintf("LAZYSSH_TEST_PORT=%d", port))
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCommandHelper$")
+		cmd.Env = append(os.Environ(), "LAZYSSH_TEST_CMD_HELPER=resolve", fmt.Sprintf("LAZYSSH_TEST_PORT=%d", port))
 		return cmd
 	}
 	up, _, err := svc.Ping(domain.Server{Alias: "example", Host: "wrong.invalid", Port: 1})

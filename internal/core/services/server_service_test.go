@@ -15,6 +15,11 @@
 package services
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,13 +28,18 @@ import (
 )
 
 type mockServerRepository struct {
-	servers []domain.Server
+	servers  []domain.Server
+	recorded *[]string
 }
 
 func (m mockServerRepository) ListServers(query string) ([]domain.Server, error) {
 	cloned := make([]domain.Server, len(m.servers))
 	copy(cloned, m.servers)
 	return cloned, nil
+}
+
+func (m mockServerRepository) GetHostConfig(server domain.Server) (domain.Server, error) {
+	return server, nil
 }
 
 func (m mockServerRepository) UpdateServer(server domain.Server, newServer domain.Server) error {
@@ -53,6 +63,9 @@ func (m mockServerRepository) UpdateTags(server domain.Server, tags []string) er
 }
 
 func (m mockServerRepository) RecordSSH(alias string) error {
+	if m.recorded != nil {
+		*m.recorded = append(*m.recorded, alias)
+	}
 	return nil
 }
 
@@ -131,5 +144,100 @@ func TestValidateServerRejectsLeadingHyphenAlias(t *testing.T) {
 	err := validateServer(domain.Server{Alias: "-oProxyCommand=id", Host: "192.0.2.1"})
 	if err == nil {
 		t.Fatal("validateServer accepted alias starting with hyphen")
+	}
+}
+
+func TestValidateServerSessionType(t *testing.T) {
+	for _, valid := range []string{"", "none", "subsystem", "default", "None"} {
+		if err := validateServer(domain.Server{Alias: "prod", Host: "192.0.2.1", SessionType: valid}); err != nil {
+			t.Errorf("validateServer(SessionType=%q) = %v, want nil", valid, err)
+		}
+	}
+	if err := validateServer(domain.Server{Alias: "prod", Host: "192.0.2.1", SessionType: "invalid"}); err == nil {
+		t.Fatal("validateServer accepted invalid SessionType")
+	}
+}
+
+func TestCommandHelper(_ *testing.T) {
+	mode := os.Getenv("LAZYSSH_TEST_CMD_HELPER")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "resolve":
+		fmt.Println("hostname 127.0.0.1")
+		fmt.Println("port " + os.Getenv("LAZYSSH_TEST_PORT"))
+		os.Exit(0)
+	case "exit":
+		code, err := strconv.Atoi(os.Getenv("LAZYSSH_TEST_EXIT_CODE"))
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(code)
+	}
+	os.Exit(0)
+}
+
+func TestSSHRecordsMetadataByExitCodeAndUsesNativeStdio(t *testing.T) {
+	tests := []struct {
+		name       string
+		exitCode   int
+		launchFail bool
+		wantRecord bool
+		wantErr    bool
+	}{
+		{name: "exit 0 records ssh", exitCode: 0, wantRecord: true, wantErr: false},
+		{name: "remote exit 1 records ssh and returns exit code", exitCode: 1, wantRecord: true, wantErr: true},
+		{name: "remote exit 130 records ssh and returns exit code", exitCode: 130, wantRecord: true, wantErr: true},
+		{name: "ssh client exit 255 skips recording", exitCode: 255, wantRecord: false, wantErr: true},
+		{name: "launch failure skips recording", launchFail: true, wantRecord: false, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var recorded []string
+			svc := NewServerService(zap.NewNop().Sugar(), mockServerRepository{recorded: &recorded}).(*serverService)
+			var lastCmd *exec.Cmd
+			svc.sshCommand = func(args ...string) *exec.Cmd {
+				if tt.launchFail {
+					lastCmd = exec.Command("/nonexistent-lazyssh-ssh-binary", args...)
+					return lastCmd
+				}
+				cmd := exec.Command(os.Args[0], "-test.run=^TestCommandHelper$")
+				cmd.Env = append(os.Environ(),
+					"LAZYSSH_TEST_CMD_HELPER=exit",
+					"LAZYSSH_TEST_EXIT_CODE="+strconv.Itoa(tt.exitCode),
+				)
+				lastCmd = cmd
+				return cmd
+			}
+
+			err := svc.SSH("prod")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SSH() err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if lastCmd.Stdin != os.Stdin || lastCmd.Stdout != os.Stdout || lastCmd.Stderr != os.Stderr || lastCmd.WaitDelay != 0 {
+				t.Fatalf("SSH did not attach native stdio without WaitDelay")
+			}
+			if tt.wantErr && !tt.launchFail {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tt.exitCode {
+					t.Fatalf("SSH() err = %v, want exit code %d", err, tt.exitCode)
+				}
+			}
+			if gotRecorded := len(recorded) == 1 && recorded[0] == "prod"; gotRecorded != tt.wantRecord {
+				t.Fatalf("recorded = %v, wantRecord = %v", recorded, tt.wantRecord)
+			}
+
+			// Verify SSHWithArgs follows the same exit-code recording policy.
+			recorded = nil
+			err = svc.SSHWithArgs("prod", []string{"-L", "8080:localhost:80"})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SSHWithArgs() err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if gotRecorded := len(recorded) == 1 && recorded[0] == "prod"; gotRecorded != tt.wantRecord {
+				t.Fatalf("SSHWithArgs recorded = %v, wantRecord = %v", recorded, tt.wantRecord)
+			}
+		})
 	}
 }

@@ -25,10 +25,14 @@ import (
 )
 
 func TestReadOnlyRepositoryMarksAllServersReadOnly(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "config")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	configPath := filepath.Join(sshDir, "config")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 	includedPath := filepath.Join(confDir, "team.conf")
 
 	if err := os.MkdirAll(confDir, 0o755); err != nil {

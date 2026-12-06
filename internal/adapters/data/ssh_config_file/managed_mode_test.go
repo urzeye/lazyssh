@@ -26,11 +26,15 @@ import (
 )
 
 func TestManagedModeMarksOnlyManagedFileEntriesWritable(t *testing.T) {
-	tempDir := t.TempDir()
-	rootConfigPath := filepath.Join(tempDir, "config")
-	managedConfigPath := filepath.Join(tempDir, "config.local")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	rootConfigPath := filepath.Join(sshDir, "config")
+	managedConfigPath := filepath.Join(sshDir, "config.local")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 	includePath := filepath.Join(confDir, "01-team.conf")
 
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
@@ -107,11 +111,15 @@ Host root-server
 }
 
 func TestManagedModeWritesMutationsOnlyToManagedConfig(t *testing.T) {
-	tempDir := t.TempDir()
-	rootConfigPath := filepath.Join(tempDir, "config")
-	managedConfigPath := filepath.Join(tempDir, "config.local")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	rootConfigPath := filepath.Join(sshDir, "config")
+	managedConfigPath := filepath.Join(sshDir, "config.local")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 	includePath := filepath.Join(confDir, "01-team.conf")
 
 	if err := os.MkdirAll(confDir, 0o755); err != nil {

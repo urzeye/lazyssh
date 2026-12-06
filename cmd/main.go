@@ -17,6 +17,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,17 +142,21 @@ func run() int {
 		return 1
 	}
 	if err := newRootCommand(log, home).Execute(); err != nil {
-		var alreadyReported interface{ StderrAlreadyPrinted() bool }
-		if !errors.As(err, &alreadyReported) || !alreadyReported.StderrAlreadyPrinted() {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
-			return exitErr.ExitCode()
+		return handleCommandError(err, os.Stderr)
+	}
+	return 0
+}
+
+func handleCommandError(err error, stderr io.Writer) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if code := exitErr.ExitCode(); code > 0 {
+			return code
 		}
 		return 1
 	}
-	return 0
+	_, _ = fmt.Fprintln(stderr, err)
+	return 1
 }
 
 func formatVersion(ver, commit string) string {

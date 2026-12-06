@@ -25,10 +25,14 @@ import (
 )
 
 func TestListServersLoadsIncludedConfigsRecursively(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "config")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	configPath := filepath.Join(sshDir, "config")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 	nestedDir := filepath.Join(confDir, "nested")
 
 	for _, dir := range []string{confDir, nestedDir} {
@@ -115,10 +119,14 @@ func TestListServersLoadsIncludedConfigsRecursively(t *testing.T) {
 }
 
 func TestAddServerRejectsAliasFromIncludedConfig(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "config")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	configPath := filepath.Join(sshDir, "config")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", confDir, err)
@@ -192,10 +200,14 @@ Host lab-*
 }
 
 func TestListServersAppliesRootDefaultsToIncludedHosts(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "config")
-	metadataPath := filepath.Join(tempDir, "metadata.json")
-	confDir := filepath.Join(tempDir, "config.d")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	configPath := filepath.Join(sshDir, "config")
+	metadataPath := filepath.Join(home, "metadata.json")
+	confDir := filepath.Join(sshDir, "config.d")
 
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", confDir, err)

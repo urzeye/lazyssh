@@ -17,6 +17,7 @@ package services
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -88,6 +89,16 @@ func (s *serverService) ListServers(query string) ([]domain.Server, error) {
 	}
 
 	return rankServersForQuery(servers, query), nil
+}
+
+// GetHostConfig returns the directives declared directly in a single host block.
+func (s *serverService) GetHostConfig(server domain.Server) (domain.Server, error) {
+	declared, err := s.serverRepository.GetHostConfig(server)
+	if err != nil {
+		s.logger.Errorw("failed to get host config", "error", err, "alias", server.Alias)
+		return domain.Server{}, err
+	}
+	return declared, nil
 }
 
 func sortServersByDefault(servers []domain.Server) {
@@ -289,6 +300,11 @@ func validateServer(srv domain.Server) error {
 	if srv.Port != 0 && (srv.Port < 1 || srv.Port > 65535) {
 		return fmt.Errorf("port must be a number between 1 and 65535")
 	}
+	switch strings.ToLower(srv.SessionType) {
+	case "", "none", "subsystem", "default":
+	default:
+		return fmt.Errorf("invalid SessionType %q", srv.SessionType)
+	}
 	return nil
 }
 
@@ -345,19 +361,33 @@ func (s *serverService) UpdateTags(server domain.Server, tags []string) error {
 	return err
 }
 
+func shouldRecordSSH(err error) bool {
+	if err == nil {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() != 255
+}
+
 // SSH starts an interactive SSH session to the given alias using the system's ssh client.
 func (s *serverService) SSH(alias string) error {
 	s.logger.Infow("ssh start", "alias", alias)
 	// #nosec G204 -- lazyssh intentionally delegates to the user's local ssh client
 	// using the selected alias and configured SSH config path.
 	cmd := s.sshCommand("-F", s.serverRepository.GetConfigFile(), "--", alias)
-	if err := runInteractiveSSH(cmd); err != nil {
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	err := cmd.Run()
+	if shouldRecordSSH(err) {
+		if recErr := s.serverRepository.RecordSSH(alias); recErr != nil {
+			s.logger.Errorw("failed to record ssh metadata", "alias", alias, "error", recErr)
+		}
+	}
+	if err != nil {
 		s.logger.Errorw("ssh command failed", "alias", alias, "error", err)
 		return err
-	}
-
-	if err := s.serverRepository.RecordSSH(alias); err != nil {
-		s.logger.Errorw("failed to record ssh metadata", "alias", alias, "error", err)
 	}
 
 	s.logger.Infow("ssh end", "alias", alias)
@@ -367,7 +397,11 @@ func (s *serverService) SSH(alias string) error {
 // SFTP starts an interactive session using the selected root configuration.
 func (s *serverService) SFTP(alias string) error {
 	s.logger.Infow("sftp start", "alias", alias)
-	if err := runInteractiveSSH(s.sftpCommand("-F", s.serverRepository.GetConfigFile(), "--", alias)); err != nil {
+	cmd := s.sftpCommand("-F", s.serverRepository.GetConfigFile(), "--", alias)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
 		s.logger.Errorw("sftp command failed", "alias", alias, "error", err)
 		return err
 	}
@@ -382,12 +416,19 @@ func (s *serverService) SSHWithArgs(alias string, extraArgs []string) error {
 	args = append(args, "-F", s.serverRepository.GetConfigFile(), "--", alias)
 	// #nosec G204
 	cmd := s.sshCommand(args...)
-	if err := runInteractiveSSH(cmd); err != nil {
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	err := cmd.Run()
+	if shouldRecordSSH(err) {
+		if recErr := s.serverRepository.RecordSSH(alias); recErr != nil {
+			s.logger.Errorw("failed to record ssh metadata", "alias", alias, "error", recErr)
+		}
+	}
+	if err != nil {
 		s.logger.Errorw("ssh (with args) failed", "alias", alias, "error", err)
 		return err
-	}
-	if err := s.serverRepository.RecordSSH(alias); err != nil {
-		s.logger.Errorw("failed to record ssh metadata", "alias", alias, "error", err)
 	}
 	s.logger.Infow("ssh end (with args)", "alias", alias)
 	return nil

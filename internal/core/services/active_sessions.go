@@ -111,6 +111,7 @@ func isSSHExecutable(arg string) bool {
 }
 
 func parseSSHDestination(args []string) (string, []string) {
+	destination := ""
 	forwards := make([]string, 0)
 
 	for index := 0; index < len(args); index++ {
@@ -119,13 +120,20 @@ func parseSSHDestination(args []string) (string, []string) {
 			continue
 		}
 		if arg == "--" {
+			if destination != "" {
+				return destination, forwards
+			}
 			if index+1 < len(args) {
 				return args[index+1], forwards
 			}
 			return "", forwards
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return arg, forwards
+			if destination != "" {
+				return destination, forwards
+			}
+			destination = arg
+			continue
 		}
 		if strings.HasPrefix(arg, "--") {
 			continue
@@ -157,7 +165,7 @@ func parseSSHDestination(args []string) (string, []string) {
 		}
 	}
 
-	return "", forwards
+	return destination, forwards
 }
 
 func displayAlias(destination string) string {

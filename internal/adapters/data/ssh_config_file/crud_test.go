@@ -138,6 +138,21 @@ func TestConvertConfigForwardToCLIFormat(t *testing.T) {
 			input:    "8080",
 			expected: "8080", // returned as-is
 		},
+		{
+			name:     "multiple spaces between local and remote",
+			input:    "8080    localhost:80",
+			expected: "8080:localhost:80",
+		},
+		{
+			name:     "tab separator",
+			input:    "8080\tlocalhost:80",
+			expected: "8080:localhost:80",
+		},
+		{
+			name:     "mixed spaces and tabs with bind and ipv6",
+			input:    "  127.0.0.1:8080 \t [2001:db8::1]:80  ",
+			expected: "127.0.0.1:8080:[2001:db8::1]:80",
+		},
 	}
 
 	r := &Repository{}

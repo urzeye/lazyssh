@@ -15,26 +15,33 @@
 package services
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"go.uber.org/zap"
 )
 
-func TestSFTPUsesSelectedConfigAndRetainsErrors(t *testing.T) {
+func TestSFTPUsesSelectedConfigAndNativeStdio(t *testing.T) {
 	svc := NewServerService(zap.NewNop().Sugar(), mockServerRepository{}).(*serverService)
+	var lastCmd *exec.Cmd
 	svc.sftpCommand = func(args ...string) *exec.Cmd {
 		if !slices.Equal(args, []string{"-F", "/tmp/test-config", "--", "prod"}) {
 			t.Fatalf("SFTP args: %q", args)
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestSSHSessionHelper$")
-		cmd.Env = append(os.Environ(), "LAZYSSH_TEST_SESSION_HELPER=fail")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCommandHelper$")
+		cmd.Env = append(os.Environ(), "LAZYSSH_TEST_CMD_HELPER=exit", "LAZYSSH_TEST_EXIT_CODE=255")
+		lastCmd = cmd
 		return cmd
 	}
-	if err := svc.SFTP("prod"); err == nil || !strings.Contains(err.Error(), "Permission denied") {
-		t.Fatalf("SFTP diagnostic lost: %v", err)
+	err := svc.SFTP("prod")
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 255 {
+		t.Fatalf("SFTP exit error lost: %v", err)
+	}
+	if lastCmd.Stdin != os.Stdin || lastCmd.Stdout != os.Stdout || lastCmd.Stderr != os.Stderr || lastCmd.WaitDelay != 0 {
+		t.Fatal("SFTP did not attach native stdio without WaitDelay")
 	}
 }

@@ -145,6 +145,7 @@ func (r *Repository) toDomainServerFromAliases(entry discoveredHost, aliases []s
 }
 
 func (r *Repository) applyHostNodes(server *domain.Server, host *ssh_config.Host) {
+	nodes := make([]*ssh_config.KV, 0, len(host.Nodes))
 	for _, node := range host.Nodes {
 		kvNode, ok := node.(*ssh_config.KV)
 		if !ok {
@@ -153,9 +154,12 @@ func (r *Repository) applyHostNodes(server *domain.Server, host *ssh_config.Host
 		if strings.EqualFold(kvNode.Key, "match") {
 			break
 		}
-
-		r.mapKVToServer(server, kvNode)
+		if strings.EqualFold(kvNode.Key, "include") {
+			continue
+		}
+		nodes = append(nodes, kvNode)
 	}
+	r.applyNodes(server, nodes)
 }
 
 func (r *Repository) applyEffectiveBlocks(server *domain.Server, blocks []effectiveBlock) {
@@ -167,14 +171,18 @@ func (r *Repository) applyEffectiveBlocks(server *domain.Server, blocks []effect
 		matchingNodes = append(matchingNodes, block.nodes...)
 	}
 
+	r.applyNodes(server, matchingNodes)
+}
+
+func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
 	for _, group := range effectiveSingleValueGroups {
-		if value, ok := firstMatchingNodeValue(matchingNodes, group); ok {
+		if value, ok := firstMatchingNodeValue(nodes, group); ok {
 			r.mapKVToServer(server, &ssh_config.KV{Key: group.canonical, Value: value})
 		}
 	}
 
 	for _, key := range effectiveMultiValueKeys {
-		for _, node := range matchingNodes {
+		for _, node := range nodes {
 			if strings.EqualFold(node.Key, key) && node.Value != "" {
 				r.mapKVToServer(server, node)
 			}
@@ -534,14 +542,12 @@ func (r *Repository) mergeMetadata(servers []domain.Server, metadata map[string]
 // Config format: [bind_address:]port host:hostport
 // CLI format: [bind_address:]port:host:hostport
 func (r *Repository) convertConfigForwardToCLIFormat(forward string) string {
-	// Find the last space which separates the local part from the remote part
-	lastSpace := strings.LastIndex(forward, " ")
-	if lastSpace != -1 {
-		localPart := forward[:lastSpace]
-		remotePart := forward[lastSpace+1:]
-		// Join them with a colon for CLI format
+	trimmed := strings.TrimSpace(forward)
+	lastSep := strings.LastIndexAny(trimmed, " \t")
+	if lastSep != -1 {
+		localPart := strings.TrimRight(trimmed[:lastSep], " \t")
+		remotePart := trimmed[lastSep+1:]
 		return localPart + ":" + remotePart
 	}
-	// If no space found, return as-is (might already be in CLI format)
-	return forward
+	return trimmed
 }

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -716,5 +717,214 @@ func TestUpdateHostInsertsOptionsBeforeHostScopedInclude(t *testing.T) {
 	incIdx := strings.Index(text, "Include ")
 	if userIdx < 0 || incIdx < 0 || userIdx > incIdx {
 		t.Fatalf("new host option must be inserted before host-scoped Include:\n%s", text)
+	}
+}
+
+func TestGetHostConfigSeparatesDeclaredFromInheritedAndPreventsDuplication(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	rootConfig := filepath.Join(sshDir, "config")
+	includedConfig := filepath.Join(sshDir, "extra.conf")
+	metaPath := filepath.Join(home, "meta.json")
+
+	if err := os.WriteFile(includedConfig, []byte("Host extra-box\n    HostName 10.99.0.1\n\nHost *\n    ForwardAgent yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial := `Include extra.conf
+
+Host web web-alt
+    HostName 10.1.0.10
+    IdentityFile ~/.ssh/id_web
+    SendEnv FOO
+    LocalForward 9000 localhost:9000
+
+Host *
+    User wildcard-user
+    Port 2222
+    ServerAliveInterval 60
+    IdentityFile ~/.ssh/id_shared
+    SendEnv LANG
+    LocalForward 8080 localhost:80
+`
+	if err := os.WriteFile(rootConfig, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, metaPath)
+	if err := repo.UpdateTags(domain.Server{Alias: "web"}, []string{"prod", "edge"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetPinned("web", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordSSH("web"); err != nil {
+		t.Fatal(err)
+	}
+
+	servers, err := repo.ListServers("")
+	if err != nil {
+		t.Fatalf("ListServers() error = %v", err)
+	}
+	var effectiveWeb, effectiveExtra domain.Server
+	for _, s := range servers {
+		switch s.Alias {
+		case "web":
+			effectiveWeb = s
+		case "extra-box":
+			effectiveExtra = s
+		}
+	}
+	if effectiveWeb.User != "wildcard-user" || effectiveWeb.Port != 2222 || effectiveWeb.ForwardAgent != "yes" {
+		t.Fatalf("effective view did not inherit defaults: %+v", effectiveWeb)
+	}
+	if len(effectiveWeb.IdentityFiles) != 2 || len(effectiveWeb.SendEnv) != 2 || len(effectiveWeb.LocalForward) != 2 {
+		t.Fatalf("effective view did not merge multi-value defaults: %+v", effectiveWeb)
+	}
+
+	declared, err := repo.GetHostConfig(effectiveWeb)
+	if err != nil {
+		t.Fatalf("GetHostConfig(web) error = %v", err)
+	}
+	if declared.Host != "10.1.0.10" || declared.User != "" || declared.Port != 0 || declared.ServerAliveInterval != "" || declared.ForwardAgent != "" {
+		t.Fatalf("GetHostConfig leaked inherited or default single values: %+v", declared)
+	}
+	if !slices.Equal(declared.IdentityFiles, []string{"~/.ssh/id_web"}) ||
+		!slices.Equal(declared.SendEnv, []string{"FOO"}) ||
+		!slices.Equal(declared.LocalForward, []string{"9000:localhost:9000"}) {
+		t.Fatalf("GetHostConfig leaked inherited multi-value options: %+v", declared)
+	}
+	if !slices.Equal(declared.Aliases, []string{"web", "web-alt"}) ||
+		declared.SourceFile != rootConfig || declared.Readonly {
+		t.Fatalf("GetHostConfig did not preserve identity fields: %+v", declared)
+	}
+	if !slices.Equal(declared.Tags, []string{"prod", "edge"}) || declared.PinnedAt.IsZero() || declared.SSHCount != 1 || declared.LastSeen.IsZero() {
+		t.Fatalf("GetHostConfig did not merge metadata: %+v", declared)
+	}
+
+	declaredExtra, err := repo.GetHostConfig(effectiveExtra)
+	if err != nil {
+		t.Fatalf("GetHostConfig(extra-box) error = %v", err)
+	}
+	if declaredExtra.Host != "10.99.0.1" || declaredExtra.Port != 0 || declaredExtra.User != "" || !declaredExtra.Readonly || declaredExtra.SourceFile != includedConfig {
+		t.Fatalf("GetHostConfig(extra-box) unexpected: %+v", declaredExtra)
+	}
+
+	if _, err := repo.GetHostConfig(domain.Server{Alias: "missing"}); err == nil {
+		t.Fatal("GetHostConfig(missing) = nil, want not found error")
+	}
+
+	// Repeated read-via-GetHostConfig + UpdateServer cycles must not bake Host * defaults
+	// or duplicate multi-value directives.
+	for i := 1; i <= 3; i++ {
+		current, err := repo.GetHostConfig(effectiveWeb)
+		if err != nil {
+			t.Fatalf("cycle %d GetHostConfig() error = %v", i, err)
+		}
+		updated := current
+		updated.Host = "10.1.0.1" + string(rune('0'+i))
+		if err := repo.UpdateServer(current, updated); err != nil {
+			t.Fatalf("cycle %d UpdateServer() error = %v", i, err)
+		}
+	}
+
+	raw, err := os.ReadFile(rootConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	webStart := strings.Index(text, "Host web web-alt")
+	webEnd := strings.Index(text, "Host *")
+	if webStart < 0 || webEnd < 0 || webStart >= webEnd {
+		t.Fatalf("missing Host web or Host * block after updates:\n%s", text)
+	}
+	webBlock := text[webStart:webEnd]
+	for _, forbidden := range []string{
+		"User wildcard-user",
+		"Port 2222",
+		"Port 22",
+		"ServerAliveInterval 60",
+		"ForwardAgent yes",
+		"id_shared",
+		"SendEnv LANG",
+		"8080 localhost:80",
+	} {
+		if strings.Contains(webBlock, forbidden) {
+			t.Fatalf("UpdateServer baked inherited directive %q into Host web block:\n%s", forbidden, webBlock)
+		}
+	}
+	if strings.Count(webBlock, "IdentityFile ~/.ssh/id_web") != 1 ||
+		strings.Count(webBlock, "SendEnv FOO") != 1 ||
+		strings.Count(webBlock, "LocalForward 9000 localhost:9000") != 1 {
+		t.Fatalf("UpdateServer duplicated multi-value directives in Host web block:\n%s", webBlock)
+	}
+}
+
+func TestRelativeIncludeOutsideUserSSHMatchesOpenSSH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	userSSHConfDir := filepath.Join(home, ".ssh", "conf.d")
+	customDir := filepath.Join(home, "dotfiles", "ssh")
+	customConfDir := filepath.Join(customDir, "conf.d")
+	for _, dir := range []string{userSSHConfDir, customConfDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	customConfig := filepath.Join(customDir, "config")
+	if err := os.WriteFile(customConfig, []byte("Include conf.d/*.conf\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customConfDir, "wrong.conf"), []byte("Host wrong-host\n    HostName 10.88.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userSSHConfDir, "right.conf"), []byte("Host right-host\n    HostName 10.77.0.1\n    User ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), customConfig, filepath.Join(home, "meta.json"))
+	servers, err := repo.ListServers("")
+	if err != nil {
+		t.Fatalf("ListServers() error = %v", err)
+	}
+	if len(servers) != 1 || servers[0].Alias != "right-host" || servers[0].Host != "10.77.0.1" || servers[0].User != "ops" {
+		t.Fatalf("servers = %+v, want only right-host from ~/.ssh/conf.d", servers)
+	}
+
+	if runtime.GOOS != "windows" {
+		if got := includeBaseDir("/etc/ssh/ssh_config"); got != "/etc/ssh" {
+			t.Fatalf("includeBaseDir(/etc/ssh/ssh_config) = %q, want /etc/ssh", got)
+		}
+	}
+
+	if sshPath, err := exec.LookPath("ssh"); err == nil {
+		cmd := exec.Command(sshPath, "-G", "-F", customConfig, "right-host")
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh -G right-host failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "hostname 10.77.0.1") || !strings.Contains(string(out), "user ops") {
+			t.Fatalf("OpenSSH disagrees on ~/.ssh relative include:\n%s", out)
+		}
+
+		wrongCmd := exec.Command(sshPath, "-G", "-F", customConfig, "wrong-host")
+		wrongCmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
+		wrongOut, err := wrongCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh -G wrong-host failed: %v\n%s", err, wrongOut)
+		}
+		if strings.Contains(string(wrongOut), "hostname 10.88.0.1") {
+			t.Fatalf("OpenSSH unexpectedly loaded custom-dir relative include:\n%s", wrongOut)
+		}
 	}
 }

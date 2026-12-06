@@ -26,6 +26,8 @@ import (
 
 func TestIncludeDirectivesPreservedWhenMutatingMainConfig(t *testing.T) {
 	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
 	configPath := filepath.Join(tempDir, "config")
 	metadataPath := filepath.Join(tempDir, "metadata.json")
 

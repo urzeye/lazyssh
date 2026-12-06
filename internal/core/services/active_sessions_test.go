@@ -103,6 +103,39 @@ func TestParseSSHProcessLine(t *testing.T) {
 			wantAlias: "example.com",
 			wantDest:  "ssh://example.com:2222",
 		},
+		{
+			name:        "post-host local forward",
+			line:        "12357 ssh prod -L 8080:localhost:80",
+			wantAlias:   "prod",
+			wantDest:    "prod",
+			wantForward: []string{"8080:localhost:80"},
+		},
+		{
+			name:        "post-host dynamic forward with no-command flag",
+			line:        "12358 ssh prod -D 1080 -N",
+			wantAlias:   "prod",
+			wantDest:    "prod",
+			wantForward: []string{"1080"},
+		},
+		{
+			name:        "pre and post host forwards",
+			line:        "12359 ssh -L 8080:localhost:80 prod -R 9000:localhost:9000",
+			wantAlias:   "prod",
+			wantDest:    "prod",
+			wantForward: []string{"8080:localhost:80", "9000:localhost:9000"},
+		},
+		{
+			name:      "remote command flags after host are not parsed as ssh forwards",
+			line:      "12360 ssh prod ls -L /tmp",
+			wantAlias: "prod",
+			wantDest:  "prod",
+		},
+		{
+			name:      "double dash after host stops ssh option parsing",
+			line:      "12361 ssh prod -- -L 8080:localhost:80",
+			wantAlias: "prod",
+			wantDest:  "prod",
+		},
 	}
 
 	for _, tt := range tests {
@@ -152,6 +185,7 @@ func TestParseSSHProcessLineRejectsNonSessions(t *testing.T) {
 		"12347 ssh",
 		"12348 ssh -G prod",
 		"12349 ssh -V",
+		"12350 ssh prod -G",
 	}
 
 	for _, line := range tests {

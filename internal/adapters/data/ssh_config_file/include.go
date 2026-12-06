@@ -58,7 +58,7 @@ func (r *Repository) loadAllServers() ([]domain.Server, error) {
 	}
 
 	ancestors := map[string]struct{}{canonicalConfigPath(mainPath): {}}
-	rootDir := filepath.Dir(mainPath)
+	rootDir := includeBaseDir(mainPath)
 	effective := make([]effectiveBlock, 0, len(rootCfg.Hosts)*2)
 	discovered := make([]discoveredHost, 0, len(rootCfg.Hosts)*2)
 	r.flattenConfig(mainPath, rootDir, rootCfg, nil, ancestors, 0, &effective, &discovered)
@@ -334,6 +334,20 @@ func canonicalConfigPath(path string) string {
 		return filepath.Clean(resolved)
 	}
 	return normalized
+}
+
+// includeBaseDir returns OpenSSH's base directory for relative Include paths:
+// /etc/ssh for the system config, ~/.ssh for user configs (including custom -F paths),
+// falling back to the config's parent directory only if the home directory cannot be resolved.
+func includeBaseDir(mainPath string) string {
+	if filepath.ToSlash(normalizeConfigPath(mainPath)) == "/etc/ssh/ssh_config" ||
+		filepath.ToSlash(canonicalConfigPath(mainPath)) == "/etc/ssh/ssh_config" {
+		return "/etc/ssh"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".ssh")
+	}
+	return filepath.Dir(mainPath)
 }
 
 func sameConfigFile(pathA, pathB string) bool {
