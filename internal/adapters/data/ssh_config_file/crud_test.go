@@ -797,7 +797,7 @@ Host *
 		t.Fatal(err)
 	}
 	updated := declared
-	updated.SetEnv = []string{"NO_PROXY=a,b", "MSG=hello world", `Q=it's "ok"`}
+	updated.SetEnv = []string{"NO_PROXY=a,b", "MSG=hello world", `Q=it's "ok"`, `SHARE=\\server\share`}
 	if err := repo.UpdateServer(declared, updated); err != nil {
 		t.Fatalf("UpdateServer() error = %v", err)
 	}
@@ -806,12 +806,20 @@ Host *
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLine := `    SetEnv NO_PROXY=a,b "MSG=hello world" "Q=it's \"ok\""`
+	wantLine := `    SetEnv NO_PROXY=a,b "MSG=hello world" "Q=it's \"ok\"" "SHARE=\\\\server\\share"`
 	if !strings.Contains(string(raw), wantLine) {
 		t.Fatalf("saved config missing %q:\n%s", wantLine, raw)
 	}
 	if strings.Contains(string(raw), "IGNORED=later") {
 		t.Fatalf("stale duplicate SetEnv line was not cleaned up:\n%s", raw)
+	}
+
+	reloaded, err := repo.GetHostConfig(updated)
+	if err != nil {
+		t.Fatalf("GetHostConfig() after update error = %v", err)
+	}
+	if !slices.Equal(reloaded.SetEnv, updated.SetEnv) {
+		t.Fatalf("reloaded app.SetEnv = %#v, want %#v", reloaded.SetEnv, updated.SetEnv)
 	}
 
 	if sshPath, err := exec.LookPath("ssh"); err == nil {
@@ -820,7 +828,7 @@ Host *
 			t.Fatalf("ssh -G app failed: %v\n%s", err, out)
 		}
 		outText := string(out)
-		for _, want := range []string{"setenv NO_PROXY=a,b", "setenv MSG=hello world", `setenv Q=it's "ok"`} {
+		for _, want := range []string{"setenv NO_PROXY=a,b", "setenv MSG=hello world", `setenv Q=it's "ok"`, `setenv SHARE=\\server\share`} {
 			if !strings.Contains(outText, want) {
 				t.Fatalf("ssh -G missing %q:\n%s", want, outText)
 			}

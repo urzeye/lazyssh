@@ -537,7 +537,7 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
     LocalForward 8080 "/tmp/my app.sock"
     LocalForward "/tmp/a b/l.sock" "/tmp/c d/r.sock"
     RemoteForward 9090 "/tmp/my app/r.sock"
-    SetEnv FOO=bar NO_PROXY=localhost,127.0.0.1 "MSG=hello world" "QUOTE=say \"hi\""
+    SetEnv FOO=bar NO_PROXY=localhost,127.0.0.1 "MSG=hello world" "QUOTE=say \"hi\"" "SHARE=\\\\server\\share"
 `
 	if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
 		t.Fatal(err)
@@ -555,7 +555,7 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetHostConfig() error = %v", err)
 	}
-	wantInitialSetEnv := []string{"FOO=bar", "NO_PROXY=localhost,127.0.0.1", "MSG=hello world", `QUOTE=say "hi"`}
+	wantInitialSetEnv := []string{"FOO=bar", "NO_PROXY=localhost,127.0.0.1", "MSG=hello world", `QUOTE=say "hi"`, `SHARE=\\server\share`}
 	if !slices.Equal(declared.SetEnv, wantInitialSetEnv) {
 		t.Fatalf("declared.SetEnv = %#v, want %#v", declared.SetEnv, wantInitialSetEnv)
 	}
@@ -564,12 +564,12 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
 	if form.hasUnsavedChanges() {
 		t.Fatal("unchanged edit form for spaced socket/IdentityFile/SetEnv reported unsaved changes")
 	}
-	if got := form.inputs["SetEnv"].GetText(); got != `FOO=bar NO_PROXY=localhost,127.0.0.1 "MSG=hello world" "QUOTE=say \"hi\""` {
+	if got := form.inputs["SetEnv"].GetText(); got != `FOO=bar NO_PROXY=localhost,127.0.0.1 "MSG=hello world" "QUOTE=say \"hi\"" "SHARE=\\\\server\\share"` {
 		t.Fatalf("form SetEnv prefill = %q", got)
 	}
 
 	// Edit SetEnv using inline-quoted syntax (matching help docs) and save through form validation.
-	form.inputs["SetEnv"].SetText(`NO_PROXY=localhost,127.0.0.1 MSG="hello world" WHO="it's ok"`)
+	form.inputs["SetEnv"].SetText(`NO_PROXY=localhost,127.0.0.1 MSG="hello world" WHO="it's ok" "SHARE=\\\\server\\share"`)
 	var saveErr error
 	form.OnSave(func(updated domain.Server, original *domain.Server) {
 		saveErr = svc.UpdateServer(*original, updated)
@@ -586,7 +586,7 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
 	wantKeys := []string{"~/.ssh/my keys/id_ed25519"}
 	wantLocal := []string{"8080:/tmp/my app.sock", "/tmp/a b/l.sock:/tmp/c d/r.sock"}
 	wantRemote := []string{"9090:/tmp/my app/r.sock"}
-	wantSetEnv := []string{"NO_PROXY=localhost,127.0.0.1", "MSG=hello world", "WHO=it's ok"}
+	wantSetEnv := []string{"NO_PROXY=localhost,127.0.0.1", "MSG=hello world", "WHO=it's ok", `SHARE=\\server\share`}
 	if !slices.Equal(got.IdentityFiles, wantKeys) ||
 		!slices.Equal(got.LocalForward, wantLocal) ||
 		!slices.Equal(got.RemoteForward, wantRemote) ||
@@ -624,6 +624,7 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
 			"setenv NO_PROXY=localhost,127.0.0.1",
 			"setenv MSG=hello world",
 			"setenv WHO=it's ok",
+			`setenv SHARE=\\server\share`,
 		} {
 			if !strings.Contains(cfgText, want) {
 				t.Fatalf("ssh -G on saved config missing %q:\n%s", want, cfgText)
@@ -654,6 +655,7 @@ func TestSpacedSocketForwardsIdentityFileAndSetEnvEndToEnd(t *testing.T) {
 			"setenv NO_PROXY=localhost,127.0.0.1",
 			"setenv MSG=hello world",
 			"setenv WHO=it's ok",
+			`setenv SHARE=\\server\share`,
 		} {
 			if !strings.Contains(cliText, want) {
 				t.Fatalf("ssh -G on BuildSSHCommand missing %q:\ncmd=%s\noutput:\n%s", want, builtCmd, cliText)

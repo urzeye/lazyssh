@@ -1693,7 +1693,7 @@ func formatSetEnvList(items []string) string {
 		if item == "" {
 			continue
 		}
-		if strings.ContainsAny(item, " \t\"'") {
+		if strings.ContainsAny(item, " \t\"'\\") {
 			escaped := strings.ReplaceAll(item, `\`, `\\`)
 			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
 			out = append(out, `"`+escaped+`"`)
