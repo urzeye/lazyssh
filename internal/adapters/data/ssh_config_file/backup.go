@@ -15,6 +15,8 @@
 package ssh_config_file
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -24,16 +26,23 @@ import (
 	"time"
 )
 
-// createBackup creates a timestamped backup of the current config file
+const backupDirPerms = 0o700
+
+// createBackup creates a timestamped backup of the current config file.
 func (r *Repository) createBackup() error {
-	if _, err := r.fileSystem.Stat(r.writeConfigPath); r.fileSystem.IsNotExist(err) {
+	if _, err := os.Stat(r.writeConfigPath); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("failed to check if config file exists: %w", err)
 	}
 
+	dir, err := r.ensureBackupDir()
+	if err != nil {
+		return err
+	}
+
 	timestamp := time.Now().UnixMilli()
-	backupPath := fmt.Sprintf("%s-%d-%s", r.writeConfigPath, timestamp, BackupSuffix)
+	backupPath := filepath.Join(dir, fmt.Sprintf("%s-%d-%s", r.backupKey(), timestamp, BackupSuffix))
 
 	if err := r.copyFile(r.writeConfigPath, backupPath); err != nil {
 		return fmt.Errorf("failed to copy config to backup: %w", err)
@@ -41,9 +50,7 @@ func (r *Repository) createBackup() error {
 
 	r.logger.Infof("Created backup: %s", backupPath)
 
-	configDir := filepath.Dir(r.writeConfigPath)
-
-	backupFiles, err := r.findBackupFiles(configDir)
+	backupFiles, err := r.findBackupFiles(dir)
 	if err != nil {
 		return err
 	}
@@ -60,19 +67,20 @@ func (r *Repository) createBackup() error {
 	})
 
 	for i := MaxBackups; i < len(backupFiles); i++ {
-		backupPath := filepath.Join(configDir, backupFiles[i].Name())
-		if err := r.fileSystem.Remove(backupPath); err != nil {
-			r.logger.Warnf("failed to remove old backup %s: %v", backupPath, err)
+		oldBackupPath := filepath.Join(dir, backupFiles[i].Name())
+		if err := os.Remove(oldBackupPath); err != nil {
+			r.logger.Warnf("failed to remove old backup %s: %v", oldBackupPath, err)
 			continue
 		}
-		r.logger.Infof("Removed old backup: %s", backupPath)
+		r.logger.Infof("Removed old backup: %s", oldBackupPath)
 	}
 	return nil
 }
 
-// copyFile copies a file from src to dst
+// copyFile copies a file from src to dst with 0600 permissions.
 func (r *Repository) copyFile(src, dst string) error {
-	srcFile, err := r.fileSystem.Open(src)
+	// #nosec G304 -- the SSH config path is controlled internally, not arbitrary user input.
+	srcFile, err := os.Open(src)
 	if err != nil {
 		return err
 	}
@@ -82,12 +90,8 @@ func (r *Repository) copyFile(src, dst string) error {
 		}
 	}()
 
-	srcInfo, err := r.fileSystem.Stat(src)
-	if err != nil {
-		return err
-	}
-
-	destFile, err := r.fileSystem.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, srcInfo.Mode())
+	// #nosec G304 -- the backup destination path is constructed internally under the lazyssh backup directory.
+	destFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, SSHConfigPerms)
 	if err != nil {
 		return err
 	}
@@ -97,23 +101,22 @@ func (r *Repository) copyFile(src, dst string) error {
 		}
 	}()
 
-	_, err = io.Copy(destFile, srcFile)
-	if err != nil {
+	if _, err := io.Copy(destFile, srcFile); err != nil {
 		return err
 	}
 
 	return destFile.Sync()
 }
 
-// findBackupFiles finds all backup files for the given config file
+// findBackupFiles finds all rolling backup files for the configured write target.
 func (r *Repository) findBackupFiles(dir string) ([]os.FileInfo, error) {
-	entries, err := r.fileSystem.ReadDir(dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 
 	var backupFiles []os.FileInfo
-	backupPrefix := filepath.Base(r.writeConfigPath) + "-"
+	backupPrefix := r.backupKey() + "-"
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -133,18 +136,22 @@ func (r *Repository) findBackupFiles(dir string) ([]os.FileInfo, error) {
 // createOriginalBackupIfNeeded creates a one-time original backup of the current SSH config.
 func (r *Repository) createOriginalBackupIfNeeded() error {
 	// If no SSH config file, nothing to do.
-	if _, err := r.fileSystem.Stat(r.writeConfigPath); r.fileSystem.IsNotExist(err) {
+	if _, err := os.Stat(r.writeConfigPath); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("failed to check if config file exists: %w", err)
 	}
 
-	configDir := filepath.Dir(r.writeConfigPath)
-	originalBackupPath := filepath.Join(configDir, r.originalBackupName())
+	dir, err := r.ensureBackupDir()
+	if err != nil {
+		return err
+	}
 
-	if _, err := r.fileSystem.Stat(originalBackupPath); err == nil {
+	originalBackupPath := filepath.Join(dir, r.originalBackupName())
+
+	if _, err := os.Stat(originalBackupPath); err == nil {
 		return nil
-	} else if !r.fileSystem.IsNotExist(err) {
+	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to check if original backup exists: %w", err)
 	}
 
@@ -156,6 +163,34 @@ func (r *Repository) createOriginalBackupIfNeeded() error {
 	return nil
 }
 
+func (r *Repository) backupDir() (string, error) {
+	if r.metadataManager != nil && strings.TrimSpace(r.metadataManager.filePath) != "" {
+		return filepath.Join(filepath.Dir(r.metadataManager.filePath), "backups"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve home directory for backups: %w", err)
+	}
+	return filepath.Join(home, ".lazyssh", "backups"), nil
+}
+
+func (r *Repository) ensureBackupDir() (string, error) {
+	dir, err := r.backupDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, backupDirPerms); err != nil {
+		return "", fmt.Errorf("failed to create backup directory: %w", err)
+	}
+	return dir, nil
+}
+
+func (r *Repository) backupKey() string {
+	canonical := canonicalConfigPath(r.writeConfigPath)
+	sum := sha256.Sum256([]byte(canonical))
+	return fmt.Sprintf("%s-%s", filepath.Base(r.writeConfigPath), hex.EncodeToString(sum[:6]))
+}
+
 func (r *Repository) originalBackupName() string {
-	return fmt.Sprintf("%s.original.backup", filepath.Base(r.writeConfigPath))
+	return r.backupKey() + ".original.backup"
 }

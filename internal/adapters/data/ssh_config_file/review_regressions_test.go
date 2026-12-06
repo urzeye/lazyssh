@@ -69,7 +69,7 @@ Host *
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfig, localConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -110,7 +110,7 @@ func TestIncludePrecedenceMatchesOpenSSHOrder(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ Host db
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -182,7 +182,7 @@ Host *
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestManagedModeSymlinkedWritableTargetIsEditable(t *testing.T) {
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfig, linkManaged, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestRecordSSHNormalizesSecondaryAliasAndRenameDeduplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ Host bar
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -366,7 +366,7 @@ Match host *.internal
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("ListServers() = %+v, %v", servers, err)
 	}
@@ -451,7 +451,7 @@ Host foo-*
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -503,7 +503,7 @@ Host app
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -532,7 +532,7 @@ Host app
 		t.Fatalf("UpdateServer() on writable duplicate alias failed: %v", err)
 	}
 
-	after, err := repo.ListServers("")
+	after, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() after update error = %v", err)
 	}
@@ -571,7 +571,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 		}
 
 		repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-		servers, err := repo.ListServers("")
+		servers, err := repo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() error = %v", err)
 		}
@@ -603,7 +603,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 		}
 
 		repo := NewRepository(zap.NewNop().Sugar(), cfgA, filepath.Join(dir, "meta.json"))
-		servers, err := repo.ListServers("")
+		servers, err := repo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() on cyclic include failed: %v", err)
 		}
@@ -627,7 +627,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 			}
 		}
 		deepRepo := NewRepository(zap.NewNop().Sugar(), filepath.Join(deepDir, "level0.conf"), filepath.Join(deepDir, "meta.json"))
-		deepServers, err := deepRepo.ListServers("")
+		deepServers, err := deepRepo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() on 7-level include failed: %v", err)
 		}
@@ -663,7 +663,7 @@ func TestNestedRelativeIncludesResolveFromRootConfigDir(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -697,7 +697,7 @@ func TestUpdateHostInsertsOptionsBeforeHostScopedInclude(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("ListServers() = %+v, %v", servers, err)
 	}
@@ -768,7 +768,7 @@ Host *
 		t.Fatal(err)
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -892,7 +892,7 @@ func TestRelativeIncludeOutsideUserSSHMatchesOpenSSH(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), customConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

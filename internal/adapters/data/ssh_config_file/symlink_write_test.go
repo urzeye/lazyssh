@@ -17,6 +17,7 @@ package ssh_config_file
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -80,5 +81,92 @@ func TestAddServerPreservesSymlinkedConfigPath(t *testing.T) {
 	}
 	if linkTarget != realConfigPath {
 		t.Fatalf("symlink target = %q, want %q", linkTarget, realConfigPath)
+	}
+}
+
+func TestAddServerPreservesDanglingSymlinkAbsoluteAndRelative(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	tests := []struct {
+		name          string
+		symlinkTarget func(tempDir, linkDir string) (rawTarget, expectedResolved string)
+	}{
+		{
+			name: "absolute dangling symlink target",
+			symlinkTarget: func(tempDir, _ string) (string, string) {
+				target := filepath.Join(tempDir, "dotfiles", "ssh", "config")
+				return target, target
+			},
+		},
+		{
+			name: "relative dangling symlink target",
+			symlinkTarget: func(tempDir, _ string) (string, string) {
+				return filepath.Join("..", "dotfiles", "config"), filepath.Join(tempDir, "dotfiles", "config")
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			linkDir := filepath.Join(tempDir, "ssh")
+			if err := os.MkdirAll(linkDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			linkPath := filepath.Join(linkDir, "config")
+			rawTarget, expectedResolved := tc.symlinkTarget(tempDir, linkDir)
+			if err := os.Symlink(rawTarget, linkPath); err != nil {
+				t.Fatalf("symlink %s -> %s: %v", linkPath, rawTarget, err)
+			}
+
+			if got := resolvedWriteConfigPath(linkPath); got != expectedResolved {
+				t.Fatalf("resolvedWriteConfigPath(%q) = %q, want %q", linkPath, got, expectedResolved)
+			}
+
+			repo := NewRepository(zap.NewNop().Sugar(), linkPath, filepath.Join(tempDir, "metadata.json"))
+			if err := repo.AddServer(domain.Server{
+				Alias: "dangling-host",
+				Host:  "10.30.0.1",
+				User:  "ops",
+				Port:  22,
+			}); err != nil {
+				t.Fatalf("AddServer() on dangling symlink error = %v", err)
+			}
+
+			info, err := os.Lstat(linkPath)
+			if err != nil {
+				t.Fatalf("lstat linkPath: %v", err)
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("dangling symlink was replaced with regular file, mode = %v", info.Mode())
+			}
+
+			gotTarget, err := os.Readlink(linkPath)
+			if err != nil {
+				t.Fatalf("readlink: %v", err)
+			}
+			if gotTarget != rawTarget {
+				t.Fatalf("symlink target = %q, want %q", gotTarget, rawTarget)
+			}
+
+			written, err := os.ReadFile(expectedResolved)
+			if err != nil {
+				t.Fatalf("read resolved target %s: %v", expectedResolved, err)
+			}
+			if !strings.Contains(string(written), "Host dangling-host") {
+				t.Fatalf("resolved target missing new server:\n%s", string(written))
+			}
+
+			servers, err := repo.ListServers()
+			if err != nil {
+				t.Fatalf("ListServers() after dangling symlink write error = %v", err)
+			}
+			if len(servers) != 1 || servers[0].Alias != "dangling-host" || servers[0].Host != "10.30.0.1" {
+				t.Fatalf("ListServers() = %+v, want dangling-host", servers)
+			}
+		})
 	}
 }

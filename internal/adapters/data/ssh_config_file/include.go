@@ -45,8 +45,8 @@ func (r *Repository) loadAllServers() ([]domain.Server, error) {
 	mainPath := normalizeConfigPath(r.readConfigPath)
 	writablePath := normalizeConfigPath(r.writeConfigPath)
 
-	if _, err := r.fileSystem.Stat(mainPath); err != nil {
-		if r.fileSystem.IsNotExist(err) {
+	if _, err := os.Stat(mainPath); err != nil {
+		if os.IsNotExist(err) {
 			return []domain.Server{}, nil
 		}
 		return nil, fmt.Errorf("failed to stat config file: %w", err)
@@ -125,41 +125,37 @@ func (r *Repository) flattenConfig(
 
 		skipMatchBlock := false
 		for _, node := range host.Nodes {
-			switch typed := node.(type) {
-			case *ssh_config.KV:
-				// Match directives start a new section that ssh_config attaches to
-				// the preceding Host block. Treat unconditional "Match all" as
-				// resuming global scope (still bounded by outer Include guards),
-				// and skip conditional Match blocks we cannot evaluate statically.
-				if strings.EqualFold(typed.Key, "match") {
-					flushNodes()
-					if isUnconditionalMatchAll(typed.Value) {
-						activeHost = &ssh_config.Host{Implicit: true}
-						skipMatchBlock = false
-					} else {
-						skipMatchBlock = true
-					}
-					continue
+			typed, ok := node.(*ssh_config.KV)
+			if !ok {
+				continue
+			}
+
+			// Match directives start a new section that ssh_config attaches to
+			// the preceding Host block. Treat unconditional "Match all" as
+			// resuming global scope (still bounded by outer Include guards),
+			// and skip conditional Match blocks we cannot evaluate statically.
+			if strings.EqualFold(typed.Key, "match") {
+				flushNodes()
+				if isUnconditionalMatchAll(typed.Value) {
+					activeHost = &ssh_config.Host{Implicit: true}
+					skipMatchBlock = false
+				} else {
+					skipMatchBlock = true
 				}
-				if strings.EqualFold(typed.Key, "include") {
-					if skipMatchBlock || depth >= maxIncludeDepth {
-						continue
-					}
-					flushNodes()
-					r.expandIncludeLine(rootDir, activeHost, guards, typed.String(), ancestors, depth, effective, discovered)
-					continue
-				}
-				if skipMatchBlock {
-					continue
-				}
-				currentNodes = append(currentNodes, typed)
-			case *ssh_config.Include:
+				continue
+			}
+			if strings.EqualFold(typed.Key, "include") {
 				if skipMatchBlock || depth >= maxIncludeDepth {
 					continue
 				}
 				flushNodes()
-				r.expandIncludeLine(rootDir, activeHost, guards, typed.String(), ancestors, depth, effective, discovered)
+				r.expandIncludeLine(rootDir, activeHost, guards, typed.Value, ancestors, depth, effective, discovered)
+				continue
 			}
+			if skipMatchBlock {
+				continue
+			}
+			currentNodes = append(currentNodes, typed)
 		}
 		flushNodes()
 	}
@@ -169,7 +165,7 @@ func (r *Repository) expandIncludeLine(
 	rootDir string,
 	activeHost *ssh_config.Host,
 	guards []*ssh_config.Host,
-	line string,
+	includeValue string,
 	ancestors map[string]struct{},
 	depth int,
 	effective *[]effectiveBlock,
@@ -180,7 +176,7 @@ func (r *Repository) expandIncludeLine(
 		childGuards = append(append([]*ssh_config.Host(nil), guards...), activeHost)
 	}
 
-	for _, match := range r.resolveIncludeLine(rootDir, line, ancestors) {
+	for _, match := range r.resolveIncludeLine(rootDir, includeValue, ancestors) {
 		childCfg, err := r.decodeConfigAt(match)
 		if err != nil {
 			r.logger.Warnf("failed to decode included config %s: %v", match, err)
@@ -198,8 +194,8 @@ func isUnconditionalMatchAll(value string) bool {
 	return len(fields) == 1 && strings.EqualFold(fields[0], "all")
 }
 
-func (r *Repository) resolveIncludeLine(baseDir, line string, ancestors map[string]struct{}) []string {
-	patterns := parseIncludePatterns(line)
+func (r *Repository) resolveIncludeLine(baseDir, value string, ancestors map[string]struct{}) []string {
+	patterns := splitFieldsRespectQuotes(strings.TrimSpace(value))
 	if len(patterns) == 0 {
 		return nil
 	}
@@ -224,7 +220,7 @@ func (r *Repository) resolveIncludeLine(baseDir, line string, ancestors map[stri
 
 		for _, match := range matches {
 			match = normalizeConfigPath(match)
-			info, statErr := r.fileSystem.Stat(match)
+			info, statErr := os.Stat(match)
 			if statErr != nil || info.IsDir() {
 				continue
 			}
@@ -242,39 +238,6 @@ func (r *Repository) resolveIncludeLine(baseDir, line string, ancestors map[stri
 	}
 
 	return paths
-}
-
-func parseIncludePatterns(line string) []string {
-	line = stripInlineComment(strings.TrimSpace(line))
-	if line == "" {
-		return nil
-	}
-	fields := splitFieldsRespectQuotes(line)
-	if len(fields) == 0 {
-		return nil
-	}
-	first := fields[0]
-	if strings.EqualFold(first, "Include") {
-		if len(fields) < 2 {
-			return nil
-		}
-		if fields[1] == "=" {
-			return fields[2:]
-		}
-		if strings.HasPrefix(fields[1], "=") && len(fields[1]) > 1 {
-			rest := []string{fields[1][1:]}
-			return append(rest, fields[2:]...)
-		}
-		return fields[1:]
-	}
-	if len(first) >= len("Include=") && strings.EqualFold(first[:len("Include=")], "Include=") {
-		if len(first) == len("Include=") {
-			return fields[1:]
-		}
-		rest := []string{first[len("Include="):]}
-		return append(rest, fields[1:]...)
-	}
-	return nil
 }
 
 func (r *Repository) findLoadedServerByAlias(alias string, excludedAliases map[string]struct{}) (domain.Server, bool, error) {
@@ -303,7 +266,8 @@ func (r *Repository) duplicateAliasError(alias string, server domain.Server) err
 }
 
 func (r *Repository) decodeConfigAt(path string) (*ssh_config.Config, error) {
-	file, err := r.fileSystem.Open(path)
+	// #nosec G304 -- the SSH config path is resolved internally from configured root and Include patterns.
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -378,30 +342,6 @@ func expandTilde(path string) string {
 	}
 
 	return path
-}
-
-func stripInlineComment(line string) string {
-	inSingleQuotes := false
-	inDoubleQuotes := false
-
-	for index := 0; index < len(line); index++ {
-		switch line[index] {
-		case '\'':
-			if !inDoubleQuotes {
-				inSingleQuotes = !inSingleQuotes
-			}
-		case '"':
-			if !inSingleQuotes {
-				inDoubleQuotes = !inDoubleQuotes
-			}
-		case '#':
-			if !inSingleQuotes && !inDoubleQuotes {
-				return strings.TrimSpace(line[:index])
-			}
-		}
-	}
-
-	return strings.TrimSpace(line)
 }
 
 func splitFieldsRespectQuotes(line string) []string {

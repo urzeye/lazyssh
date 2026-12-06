@@ -141,7 +141,7 @@ func TestImportedProxyMatchesOpenSSH(t *testing.T) {
 				if summary(before) != summary(after) {
 					t.Fatalf("%s: proxy changed from %q to %q", command, summary(before), summary(after))
 				}
-				servers, err := repo.ListServers("")
+				servers, err := repo.ListServers()
 				if err != nil || len(servers) != 1 {
 					t.Fatalf("reload saved host: %+v %v", servers, err)
 				}
@@ -331,7 +331,7 @@ func TestImportedRemoteCommandSurvivesFormAndConfig(t *testing.T) {
 	if !form.handleSave() || saveErr != nil {
 		t.Fatalf("save imported command: %v", saveErr)
 	}
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 || servers[0].RemoteCommand != "date +%%Y" {
 		t.Fatalf("percent escape lost: %+v %v", servers, err)
 	}

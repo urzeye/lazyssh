@@ -23,80 +23,130 @@ import (
 	"github.com/urzeye/lazyssh/internal/core/domain"
 )
 
-type effectiveKeyGroup struct {
+type sshOptionSpec struct {
 	canonical string
 	aliases   []string
+	field     func(*domain.Server) *string
+	get       func(*domain.Server) string
+	set       func(*domain.Server, string)
 }
 
-var effectiveSingleValueGroups = []effectiveKeyGroup{
-	{canonical: "HostName"},
-	{canonical: "User"},
-	{canonical: "Port"},
-	{canonical: "ProxyCommand"},
-	{canonical: "ProxyJump"},
-	{canonical: "RemoteCommand"},
-	{canonical: "RequestTTY"},
-	{canonical: "SessionType"},
-	{canonical: "ConnectTimeout"},
-	{canonical: "ConnectionAttempts"},
-	{canonical: "BindAddress"},
-	{canonical: "BindInterface"},
-	{canonical: "AddressFamily"},
-	{canonical: "ExitOnForwardFailure"},
-	{canonical: "IPQoS"},
-	{canonical: "CanonicalizeHostname"},
-	{canonical: "CanonicalDomains"},
-	{canonical: "CanonicalizeFallbackLocal"},
-	{canonical: "CanonicalizeMaxDots"},
-	{canonical: "CanonicalizePermittedCNAMEs"},
-	{canonical: "ClearAllForwardings"},
-	{canonical: "GatewayPorts"},
-	{canonical: "ForwardAgent"},
-	{canonical: "ForwardX11"},
-	{canonical: "ForwardX11Trusted"},
-	{canonical: "PubkeyAuthentication"},
-	{canonical: "PubkeyAcceptedAlgorithms", aliases: []string{"PubkeyAcceptedKeyTypes"}},
-	{canonical: "HostbasedAcceptedAlgorithms", aliases: []string{"HostbasedKeyTypes", "HostbasedAcceptedKeyTypes"}},
-	{canonical: "PasswordAuthentication"},
-	{canonical: "PreferredAuthentications"},
-	{canonical: "IdentitiesOnly"},
-	{canonical: "AddKeysToAgent"},
-	{canonical: "IdentityAgent"},
-	{canonical: "KbdInteractiveAuthentication", aliases: []string{"ChallengeResponseAuthentication"}},
-	{canonical: "NumberOfPasswordPrompts"},
-	{canonical: "ControlMaster"},
-	{canonical: "ControlPath"},
-	{canonical: "ControlPersist"},
-	{canonical: "ServerAliveInterval"},
-	{canonical: "ServerAliveCountMax"},
-	{canonical: "Compression"},
-	{canonical: "TCPKeepAlive"},
-	{canonical: "BatchMode"},
-	{canonical: "StrictHostKeyChecking"},
-	{canonical: "CheckHostIP"},
-	{canonical: "FingerprintHash"},
-	{canonical: "UserKnownHostsFile"},
-	{canonical: "HostKeyAlgorithms"},
-	{canonical: "MACs"},
-	{canonical: "Ciphers"},
-	{canonical: "KexAlgorithms"},
-	{canonical: "VerifyHostKeyDNS"},
-	{canonical: "UpdateHostKeys"},
-	{canonical: "HashKnownHosts"},
-	{canonical: "VisualHostKey"},
-	{canonical: "LocalCommand"},
-	{canonical: "PermitLocalCommand"},
-	{canonical: "EscapeChar"},
-	{canonical: "LogLevel"},
+func (s sshOptionSpec) read(srv *domain.Server) string {
+	if s.get != nil {
+		return s.get(srv)
+	}
+	return *s.field(srv)
 }
 
-var effectiveMultiValueKeys = []string{
-	"IdentityFile",
-	"LocalForward",
-	"RemoteForward",
-	"DynamicForward",
-	"SendEnv",
-	"SetEnv",
+func (s sshOptionSpec) write(srv *domain.Server, value string) {
+	if s.set != nil {
+		s.set(srv, value)
+		return
+	}
+	*s.field(srv) = value
+}
+
+func (s sshOptionSpec) matches(key string) bool {
+	if strings.EqualFold(key, s.canonical) {
+		return true
+	}
+	for _, alias := range s.aliases {
+		if strings.EqualFold(key, alias) {
+			return true
+		}
+	}
+	return false
+}
+
+// sshSingleOptions is the single ordered source of truth for all 59 single-value
+// SSH directives supported by lazyssh, driving both reads (applyNodes) and writes
+// (updateHostNodes). Order matters for new-host serialization (e.g. ProxyJump
+// precedes ProxyCommand to keep OpenSSH first-match proxy precedence deterministic).
+var sshSingleOptions = []sshOptionSpec{
+	{canonical: "HostName", field: func(s *domain.Server) *string { return &s.Host }},
+	{canonical: "User", field: func(s *domain.Server) *string { return &s.User }},
+	{
+		canonical: "Port",
+		get: func(s *domain.Server) string {
+			if s.Port == 0 {
+				return ""
+			}
+			return strconv.Itoa(s.Port)
+		},
+		set: func(s *domain.Server, value string) {
+			if port, err := strconv.Atoi(value); err == nil {
+				s.Port = port
+			}
+		},
+	},
+	{canonical: "ProxyJump", field: func(s *domain.Server) *string { return &s.ProxyJump }},
+	{canonical: "ProxyCommand", field: func(s *domain.Server) *string { return &s.ProxyCommand }},
+	{canonical: "RemoteCommand", field: func(s *domain.Server) *string { return &s.RemoteCommand }},
+	{canonical: "RequestTTY", field: func(s *domain.Server) *string { return &s.RequestTTY }},
+	{canonical: "SessionType", field: func(s *domain.Server) *string { return &s.SessionType }},
+	{canonical: "ConnectTimeout", field: func(s *domain.Server) *string { return &s.ConnectTimeout }},
+	{canonical: "ConnectionAttempts", field: func(s *domain.Server) *string { return &s.ConnectionAttempts }},
+	{canonical: "BindAddress", field: func(s *domain.Server) *string { return &s.BindAddress }},
+	{canonical: "BindInterface", field: func(s *domain.Server) *string { return &s.BindInterface }},
+	{canonical: "AddressFamily", field: func(s *domain.Server) *string { return &s.AddressFamily }},
+	{canonical: "ExitOnForwardFailure", field: func(s *domain.Server) *string { return &s.ExitOnForwardFailure }},
+	{canonical: "IPQoS", field: func(s *domain.Server) *string { return &s.IPQoS }},
+	{canonical: "CanonicalizeHostname", field: func(s *domain.Server) *string { return &s.CanonicalizeHostname }},
+	{canonical: "CanonicalDomains", field: func(s *domain.Server) *string { return &s.CanonicalDomains }},
+	{canonical: "CanonicalizeFallbackLocal", field: func(s *domain.Server) *string { return &s.CanonicalizeFallbackLocal }},
+	{canonical: "CanonicalizeMaxDots", field: func(s *domain.Server) *string { return &s.CanonicalizeMaxDots }},
+	{canonical: "CanonicalizePermittedCNAMEs", field: func(s *domain.Server) *string { return &s.CanonicalizePermittedCNAMEs }},
+	{canonical: "ClearAllForwardings", field: func(s *domain.Server) *string { return &s.ClearAllForwardings }},
+	{canonical: "GatewayPorts", field: func(s *domain.Server) *string { return &s.GatewayPorts }},
+	{canonical: "PubkeyAuthentication", field: func(s *domain.Server) *string { return &s.PubkeyAuthentication }},
+	{canonical: "PasswordAuthentication", field: func(s *domain.Server) *string { return &s.PasswordAuthentication }},
+	{canonical: "PreferredAuthentications", field: func(s *domain.Server) *string { return &s.PreferredAuthentications }},
+	{
+		canonical: "PubkeyAcceptedAlgorithms",
+		aliases:   []string{"PubkeyAcceptedKeyTypes"}, // Deprecated alias (since OpenSSH 8.5)
+		field:     func(s *domain.Server) *string { return &s.PubkeyAcceptedAlgorithms },
+	},
+	{
+		canonical: "HostbasedAcceptedAlgorithms",
+		aliases:   []string{"HostbasedKeyTypes", "HostbasedAcceptedKeyTypes"}, // Deprecated aliases (since OpenSSH 8.5)
+		field:     func(s *domain.Server) *string { return &s.HostbasedAcceptedAlgorithms },
+	},
+	{canonical: "IdentitiesOnly", field: func(s *domain.Server) *string { return &s.IdentitiesOnly }},
+	{canonical: "AddKeysToAgent", field: func(s *domain.Server) *string { return &s.AddKeysToAgent }},
+	{canonical: "IdentityAgent", field: func(s *domain.Server) *string { return &s.IdentityAgent }},
+	{
+		canonical: "KbdInteractiveAuthentication",
+		aliases:   []string{"ChallengeResponseAuthentication"}, // Deprecated alias
+		field:     func(s *domain.Server) *string { return &s.KbdInteractiveAuthentication },
+	},
+	{canonical: "NumberOfPasswordPrompts", field: func(s *domain.Server) *string { return &s.NumberOfPasswordPrompts }},
+	{canonical: "ForwardAgent", field: func(s *domain.Server) *string { return &s.ForwardAgent }},
+	{canonical: "ForwardX11", field: func(s *domain.Server) *string { return &s.ForwardX11 }},
+	{canonical: "ForwardX11Trusted", field: func(s *domain.Server) *string { return &s.ForwardX11Trusted }},
+	{canonical: "ControlMaster", field: func(s *domain.Server) *string { return &s.ControlMaster }},
+	{canonical: "ControlPath", field: func(s *domain.Server) *string { return &s.ControlPath }},
+	{canonical: "ControlPersist", field: func(s *domain.Server) *string { return &s.ControlPersist }},
+	{canonical: "ServerAliveInterval", field: func(s *domain.Server) *string { return &s.ServerAliveInterval }},
+	{canonical: "ServerAliveCountMax", field: func(s *domain.Server) *string { return &s.ServerAliveCountMax }},
+	{canonical: "Compression", field: func(s *domain.Server) *string { return &s.Compression }},
+	{canonical: "TCPKeepAlive", field: func(s *domain.Server) *string { return &s.TCPKeepAlive }},
+	{canonical: "BatchMode", field: func(s *domain.Server) *string { return &s.BatchMode }},
+	{canonical: "StrictHostKeyChecking", field: func(s *domain.Server) *string { return &s.StrictHostKeyChecking }},
+	{canonical: "CheckHostIP", field: func(s *domain.Server) *string { return &s.CheckHostIP }},
+	{canonical: "FingerprintHash", field: func(s *domain.Server) *string { return &s.FingerprintHash }},
+	{canonical: "UserKnownHostsFile", field: func(s *domain.Server) *string { return &s.UserKnownHostsFile }},
+	{canonical: "HostKeyAlgorithms", field: func(s *domain.Server) *string { return &s.HostKeyAlgorithms }},
+	{canonical: "MACs", field: func(s *domain.Server) *string { return &s.MACs }},
+	{canonical: "Ciphers", field: func(s *domain.Server) *string { return &s.Ciphers }},
+	{canonical: "KexAlgorithms", field: func(s *domain.Server) *string { return &s.KexAlgorithms }},
+	{canonical: "VerifyHostKeyDNS", field: func(s *domain.Server) *string { return &s.VerifyHostKeyDNS }},
+	{canonical: "UpdateHostKeys", field: func(s *domain.Server) *string { return &s.UpdateHostKeys }},
+	{canonical: "HashKnownHosts", field: func(s *domain.Server) *string { return &s.HashKnownHosts }},
+	{canonical: "VisualHostKey", field: func(s *domain.Server) *string { return &s.VisualHostKey }},
+	{canonical: "LocalCommand", field: func(s *domain.Server) *string { return &s.LocalCommand }},
+	{canonical: "PermitLocalCommand", field: func(s *domain.Server) *string { return &s.PermitLocalCommand }},
+	{canonical: "EscapeChar", field: func(s *domain.Server) *string { return &s.EscapeChar }},
+	{canonical: "LogLevel", field: func(s *domain.Server) *string { return &s.LogLevel }},
 }
 
 func discoverHostAliases(entry discoveredHost) []string {
@@ -135,12 +185,7 @@ func (r *Repository) toDomainServerFromAliases(entry discoveredHost, aliases []s
 		Readonly:      readonly,
 	}
 
-	if len(effective) > 0 {
-		r.applyEffectiveBlocks(&server, effective)
-	} else {
-		r.applyHostNodes(&server, entry.host)
-	}
-
+	r.applyEffectiveBlocks(&server, effective)
 	return server, true
 }
 
@@ -175,17 +220,29 @@ func (r *Repository) applyEffectiveBlocks(server *domain.Server, blocks []effect
 }
 
 func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
-	for _, group := range effectiveSingleValueGroups {
-		if value, ok := firstMatchingNodeValue(nodes, group); ok {
-			r.mapKVToServer(server, &ssh_config.KV{Key: group.canonical, Value: value})
+	for _, spec := range sshSingleOptions {
+		if value, ok := firstMatchingNodeValue(nodes, spec); ok {
+			spec.write(server, value)
 		}
 	}
 
-	for _, key := range effectiveMultiValueKeys {
-		for _, node := range nodes {
-			if strings.EqualFold(node.Key, key) && node.Value != "" {
-				r.mapKVToServer(server, node)
-			}
+	for _, node := range nodes {
+		if node.Value == "" {
+			continue
+		}
+		switch strings.ToLower(node.Key) {
+		case "identityfile":
+			server.IdentityFiles = append(server.IdentityFiles, node.Value)
+		case "localforward":
+			server.LocalForward = append(server.LocalForward, r.convertConfigForwardToCLIFormat(node.Value))
+		case "remoteforward":
+			server.RemoteForward = append(server.RemoteForward, r.convertConfigForwardToCLIFormat(node.Value))
+		case "dynamicforward":
+			server.DynamicForward = append(server.DynamicForward, node.Value)
+		case "sendenv":
+			server.SendEnv = append(server.SendEnv, node.Value)
+		case "setenv":
+			server.SetEnv = append(server.SetEnv, node.Value)
 		}
 	}
 }
@@ -203,18 +260,10 @@ func effectiveBlockMatches(block effectiveBlock, alias string) bool {
 	return guardsMatchAlias(block.guards, alias) && hostMatchesAlias(block.host, alias)
 }
 
-func firstMatchingNodeValue(nodes []*ssh_config.KV, group effectiveKeyGroup) (string, bool) {
+func firstMatchingNodeValue(nodes []*ssh_config.KV, spec sshOptionSpec) (string, bool) {
 	for _, node := range nodes {
-		if node.Value == "" {
-			continue
-		}
-		if strings.EqualFold(node.Key, group.canonical) {
+		if node.Value != "" && spec.matches(node.Key) {
 			return node.Value, true
-		}
-		for _, aliasKey := range group.aliases {
-			if strings.EqualFold(node.Key, aliasKey) {
-				return node.Value, true
-			}
 		}
 	}
 	return "", false
@@ -283,234 +332,6 @@ func matchSSHPattern(pattern, target string) bool {
 
 func normalizeHostAlias(alias string) string {
 	return strings.TrimSpace(unquote(strings.TrimSpace(alias)))
-}
-
-// mapKVToServer maps an ssh_config.KV node to the corresponding fields in domain.Server.
-func (r *Repository) mapKVToServer(server *domain.Server, kvNode *ssh_config.KV) {
-	key := strings.ToLower(kvNode.Key)
-	value := kvNode.Value
-
-	// Try mapping in order of categories
-	if r.mapBasicConfig(server, key, value) {
-		return
-	}
-	if r.mapConnectionConfig(server, key, value) {
-		return
-	}
-	if r.mapForwardingConfig(server, key, value) {
-		return
-	}
-	if r.mapAuthenticationConfig(server, key, value) {
-		return
-	}
-	if r.mapSecurityConfig(server, key, value) {
-		return
-	}
-	if r.mapEnvironmentConfig(server, key, value) {
-		return
-	}
-	r.mapDebugConfig(server, key, value)
-}
-
-// mapBasicConfig maps basic SSH configuration fields
-func (r *Repository) mapBasicConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "hostname":
-		server.Host = value
-	case "user":
-		server.User = value
-	case "port":
-		port, err := strconv.Atoi(value)
-		if err == nil {
-			server.Port = port
-		}
-	case "identityfile":
-		server.IdentityFiles = append(server.IdentityFiles, value)
-	default:
-		return false
-	}
-	return true
-}
-
-// mapConnectionConfig maps connection and proxy configuration fields
-func (r *Repository) mapConnectionConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "proxycommand":
-		server.ProxyCommand = value
-	case "proxyjump":
-		server.ProxyJump = value
-	case "remotecommand":
-		server.RemoteCommand = value
-	case "requesttty":
-		server.RequestTTY = value
-	case "sessiontype":
-		server.SessionType = value
-	case "connecttimeout":
-		server.ConnectTimeout = value
-	case "connectionattempts":
-		server.ConnectionAttempts = value
-	case "bindaddress":
-		server.BindAddress = value
-	case "bindinterface":
-		server.BindInterface = value
-	case "addressfamily":
-		server.AddressFamily = value
-	case "exitonforwardfailure":
-		server.ExitOnForwardFailure = value
-	case "ipqos":
-		server.IPQoS = value
-	case "canonicalizehostname":
-		server.CanonicalizeHostname = value
-	case "canonicaldomains":
-		server.CanonicalDomains = value
-	case "canonicalizefallbacklocal":
-		server.CanonicalizeFallbackLocal = value
-	case "canonicalizemaxdots":
-		server.CanonicalizeMaxDots = value
-	case "canonicalizepermittedcnames":
-		server.CanonicalizePermittedCNAMEs = value
-	case "serveraliveinterval":
-		server.ServerAliveInterval = value
-	case "serveralivecountmax":
-		server.ServerAliveCountMax = value
-	case "compression":
-		server.Compression = value
-	case "tcpkeepalive":
-		server.TCPKeepAlive = value
-	case "batchmode":
-		server.BatchMode = value
-	case "controlmaster":
-		server.ControlMaster = value
-	case "controlpath":
-		server.ControlPath = value
-	case "controlpersist":
-		server.ControlPersist = value
-	default:
-		return false
-	}
-	return true
-}
-
-// mapForwardingConfig maps port forwarding and agent forwarding fields
-func (r *Repository) mapForwardingConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "localforward":
-		cliFormat := r.convertConfigForwardToCLIFormat(value)
-		server.LocalForward = append(server.LocalForward, cliFormat)
-	case "remoteforward":
-		cliFormat := r.convertConfigForwardToCLIFormat(value)
-		server.RemoteForward = append(server.RemoteForward, cliFormat)
-	case "dynamicforward":
-		server.DynamicForward = append(server.DynamicForward, value)
-	case "clearallforwardings":
-		server.ClearAllForwardings = value
-	case "gatewayports":
-		server.GatewayPorts = value
-	case "forwardagent":
-		server.ForwardAgent = value
-	case "forwardx11":
-		server.ForwardX11 = value
-	case "forwardx11trusted":
-		server.ForwardX11Trusted = value
-	default:
-		return false
-	}
-	return true
-}
-
-// mapAuthenticationConfig maps authentication-related fields
-func (r *Repository) mapAuthenticationConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "pubkeyauthentication":
-		server.PubkeyAuthentication = value
-	case "pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes":
-		// PubkeyAcceptedKeyTypes is deprecated alias for PubkeyAcceptedAlgorithms (since OpenSSH 8.5)
-		server.PubkeyAcceptedAlgorithms = value
-	case "hostbasedacceptedalgorithms", "hostbasedkeytypes", "hostbasedacceptedkeytypes":
-		// HostbasedKeyTypes and HostbasedAcceptedKeyTypes are deprecated aliases (since OpenSSH 8.5)
-		server.HostbasedAcceptedAlgorithms = value
-	case "passwordauthentication":
-		server.PasswordAuthentication = value
-	case "preferredauthentications":
-		server.PreferredAuthentications = value
-	case "identitiesonly":
-		server.IdentitiesOnly = value
-	case "addkeystoagent":
-		server.AddKeysToAgent = value
-	case "identityagent":
-		server.IdentityAgent = value
-	case "kbdinteractiveauthentication", "challengeresponseauthentication":
-		// ChallengeResponseAuthentication is deprecated alias for KbdInteractiveAuthentication
-		server.KbdInteractiveAuthentication = value
-	case "numberofpasswordprompts":
-		server.NumberOfPasswordPrompts = value
-	default:
-		return false
-	}
-	return true
-}
-
-// mapSecurityConfig maps security-related fields
-func (r *Repository) mapSecurityConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "stricthostkeychecking":
-		server.StrictHostKeyChecking = value
-	case "checkhostip":
-		server.CheckHostIP = value
-	case "fingerprinthash":
-		server.FingerprintHash = value
-	case "userknownhostsfile":
-		server.UserKnownHostsFile = value
-	case "hostkeyalgorithms":
-		server.HostKeyAlgorithms = value
-	case "macs":
-		server.MACs = value
-	case "ciphers":
-		server.Ciphers = value
-	case "kexalgorithms":
-		server.KexAlgorithms = value
-	case "verifyhostkeydns":
-		server.VerifyHostKeyDNS = value
-	case "updatehostkeys":
-		server.UpdateHostKeys = value
-	case "hashknownhosts":
-		server.HashKnownHosts = value
-	case "visualhostkey":
-		server.VisualHostKey = value
-	default:
-		return false
-	}
-	return true
-}
-
-// mapEnvironmentConfig maps environment and command execution fields
-func (r *Repository) mapEnvironmentConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "localcommand":
-		server.LocalCommand = value
-	case "permitlocalcommand":
-		server.PermitLocalCommand = value
-	case "escapechar":
-		server.EscapeChar = value
-	case "sendenv":
-		server.SendEnv = append(server.SendEnv, value)
-	case "setenv":
-		server.SetEnv = append(server.SetEnv, value)
-	default:
-		return false
-	}
-	return true
-}
-
-// mapDebugConfig maps debugging-related fields
-func (r *Repository) mapDebugConfig(server *domain.Server, key, value string) bool {
-	switch key {
-	case "loglevel":
-		server.LogLevel = value
-	default:
-		return false
-	}
-	return true
 }
 
 // mergeMetadata merges additional metadata into the servers.

@@ -71,7 +71,7 @@ Host root-server
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfigPath, managedConfigPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -182,7 +182,7 @@ Host root-server
 		t.Fatalf("managed config should contain new-server after AddServer()\n%s", string(managedAfterAdd))
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

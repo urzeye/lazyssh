@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/kevinburke/ssh_config"
 )
@@ -35,9 +34,10 @@ func (r *Repository) loadConfig() (*ssh_config.Config, error) {
 }
 
 func (r *Repository) loadConfigAt(path string) (*ssh_config.Config, error) {
-	file, err := r.fileSystem.Open(path)
+	// #nosec G304 -- the SSH config path is controlled internally, not arbitrary user input.
+	file, err := os.Open(path)
 	if err != nil {
-		if r.fileSystem.IsNotExist(err) {
+		if os.IsNotExist(err) {
 			return &ssh_config.Config{Hosts: []*ssh_config.Host{}}, nil
 		}
 		return nil, fmt.Errorf("failed to open config file: %w", err)
@@ -61,6 +61,9 @@ func decodeConfig(reader io.Reader) (*ssh_config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Normalize CRLF to LF before lexing: upstream ssh_config emits an extra
+	// empty line token on each '\r' in CRLF line endings.
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
 
 	// Defer Include directive parsing so ssh_config.Decode does not eagerly glob
 	// and read files on disk (which fails on matched subdirectories, recursion
@@ -93,49 +96,28 @@ func deferIncludeDirectives(raw []byte) ([]byte, bool) {
 
 	var out bytes.Buffer
 	deferred := false
-	lineStart := 0
-	for lineStart < len(raw) {
-		lineEnd := lineStart
-		for lineEnd < len(raw) && raw[lineEnd] != '\n' {
-			lineEnd++
-		}
-		contentEnd := lineEnd
-		if contentEnd > lineStart && raw[contentEnd-1] == '\r' {
-			contentEnd--
-		}
+	offset := 0
 
-		keyStart := lineStart
-		for keyStart < contentEnd && (raw[keyStart] == ' ' || raw[keyStart] == '\t') {
-			keyStart++
-		}
+	for _, line := range bytes.SplitAfter(raw, []byte("\n")) {
+		trimmed := bytes.TrimLeft(line, " \t")
+		indent := len(line) - len(trimmed)
+		isInclude := len(trimmed) >= kwLen &&
+			strings.EqualFold(string(trimmed[:kwLen]), "include") &&
+			(len(trimmed) == kwLen || trimmed[kwLen] == ' ' || trimmed[kwLen] == '\t' || trimmed[kwLen] == '=' || trimmed[kwLen] == '\n' || trimmed[kwLen] == '\r')
 
-		isIncludeLine := false
-		if contentEnd-keyStart >= kwLen && strings.EqualFold(string(raw[keyStart:keyStart+kwLen]), "include") {
-			afterKey := keyStart + kwLen
-			if afterKey == contentEnd || raw[afterKey] == ' ' || raw[afterKey] == '\t' || raw[afterKey] == '=' {
-				isIncludeLine = true
-			}
-		}
-
-		nextLine := lineEnd
-		if nextLine < len(raw) && raw[nextLine] == '\n' {
-			nextLine++
-		}
-
-		if isIncludeLine {
+		if isInclude {
 			if !deferred {
 				out.Grow(len(raw) + 64)
-				out.Write(raw[:lineStart])
+				out.Write(raw[:offset])
 				deferred = true
 			}
-			out.Write(raw[lineStart:keyStart])
+			out.Write(line[:indent])
 			out.WriteString(deferredIncludeKeyPrefix)
-			out.Write(raw[keyStart:nextLine])
+			out.Write(trimmed)
 		} else if deferred {
-			out.Write(raw[lineStart:nextLine])
+			out.Write(line)
 		}
-
-		lineStart = nextLine
+		offset += len(line)
 	}
 
 	if !deferred {
@@ -147,13 +129,8 @@ func deferIncludeDirectives(raw []byte) ([]byte, bool) {
 func restoreDeferredIncludeKeys(cfg *ssh_config.Config) {
 	for _, host := range cfg.Hosts {
 		for _, node := range host.Nodes {
-			kv, ok := node.(*ssh_config.KV)
-			if !ok || !strings.HasPrefix(kv.Key, deferredIncludeKeyPrefix) {
-				continue
-			}
-			restored := kv.Key[len(deferredIncludeKeyPrefix):]
-			if strings.EqualFold(restored, "include") {
-				kv.Key = restored
+			if kv, ok := node.(*ssh_config.KV); ok && strings.HasPrefix(kv.Key, deferredIncludeKeyPrefix) {
+				kv.Key = strings.TrimPrefix(kv.Key, deferredIncludeKeyPrefix)
 			}
 		}
 	}
@@ -163,13 +140,13 @@ func restoreDeferredIncludeKeys(cfg *ssh_config.Config) {
 func (r *Repository) saveConfig(cfg *ssh_config.Config) error {
 	writePath := resolvedWriteConfigPath(r.writeConfigPath)
 	configDir := filepath.Dir(writePath)
-	if err := r.fileSystem.MkdirAll(configDir, 0o700); err != nil {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	tempFile, err := r.createTempFile(configDir)
+	tempFile, err := r.writeTempConfig(configDir, cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create temporary file: %w", err)
+		return fmt.Errorf("failed to write temporary config file: %w", err)
 	}
 
 	renamed := false
@@ -177,14 +154,10 @@ func (r *Repository) saveConfig(cfg *ssh_config.Config) error {
 		if renamed {
 			return
 		}
-		if removeErr := r.fileSystem.Remove(tempFile); removeErr != nil && !r.fileSystem.IsNotExist(removeErr) {
+		if removeErr := os.Remove(tempFile); removeErr != nil && !os.IsNotExist(removeErr) {
 			r.logger.Warnf("failed to remove temporary file %s: %v", tempFile, removeErr)
 		}
 	}()
-
-	if err := r.writeConfigToFile(tempFile, cfg); err != nil {
-		return fmt.Errorf("failed to write config to temporary file: %w", err)
-	}
 
 	// Ensure a one-time original backup exists before any modifications managed by lazyssh.
 	if err := r.createOriginalBackupIfNeeded(); err != nil {
@@ -195,7 +168,7 @@ func (r *Repository) saveConfig(cfg *ssh_config.Config) error {
 		return fmt.Errorf("failed to create backup: %w", err)
 	}
 
-	if err := r.fileSystem.Rename(tempFile, writePath); err != nil {
+	if err := os.Rename(tempFile, writePath); err != nil {
 		return fmt.Errorf("failed to atomically replace config file: %w", err)
 	}
 	renamed = true
@@ -204,47 +177,30 @@ func (r *Repository) saveConfig(cfg *ssh_config.Config) error {
 	return nil
 }
 
-// writeConfigToFile writes the SSH config content to the specified file
-func (r *Repository) writeConfigToFile(filePath string, cfg *ssh_config.Config) error {
-	file, err := r.fileSystem.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, SSHConfigPerms)
+// writeTempConfig creates a 0600 temporary file in dir, writes cfg, syncs, and closes it.
+func (r *Repository) writeTempConfig(dir string, cfg *ssh_config.Config) (string, error) {
+	file, err := os.CreateTemp(dir, filepath.Base(r.writeConfigPath)+".*"+TempSuffix)
 	if err != nil {
-		return fmt.Errorf("failed to open file for writing: %w", err)
+		return "", fmt.Errorf("create temporary file: %w", err)
 	}
-	defer func() {
-		if cerr := file.Close(); cerr != nil {
-			r.logger.Warnf("failed to close file %s: %v", filePath, cerr)
-		}
-	}()
+	tempPath := file.Name()
 
-	configContent := cfg.String()
-	if _, err := file.WriteString(configContent); err != nil {
-		return fmt.Errorf("failed to write config content: %w", err)
+	if _, err := file.WriteString(cfg.String()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tempPath)
+		return "", fmt.Errorf("write config content: %w", err)
 	}
-
 	if err := file.Sync(); err != nil {
-		return fmt.Errorf("failed to sync file to disk: %w", err)
+		_ = file.Close()
+		_ = os.Remove(tempPath)
+		return "", fmt.Errorf("sync config file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return "", fmt.Errorf("close temporary file: %w", err)
 	}
 
-	return nil
-}
-
-// createTempFile creates a temporary file in the specified directory
-func (r *Repository) createTempFile(dir string) (string, error) {
-	timestamp := time.Now().UnixNano()
-	baseName := filepath.Base(r.writeConfigPath)
-	tempFileName := fmt.Sprintf("%s.%d%s", baseName, timestamp, TempSuffix)
-	tempFilePath := filepath.Join(dir, tempFileName)
-
-	// Create the temp file with explicit 0600 permissions
-	f, err := r.fileSystem.OpenFile(tempFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, SSHConfigPerms)
-	if err != nil {
-		return "", err
-	}
-	if cerr := f.Close(); cerr != nil {
-		r.logger.Warnf("failed to close temporary file %s: %v", tempFilePath, cerr)
-	}
-
-	return tempFilePath, nil
+	return tempPath, nil
 }
 
 func resolvedWriteConfigPath(path string) string {
@@ -253,10 +209,17 @@ func resolvedWriteConfigPath(path string) string {
 		return path
 	}
 
-	resolvedPath, err := filepath.EvalSymlinks(path)
-	if err != nil || resolvedPath == "" {
-		return path
+	if resolvedPath, err := filepath.EvalSymlinks(path); err == nil && resolvedPath != "" {
+		return resolvedPath
 	}
 
-	return resolvedPath
+	// Preserve dangling symlinks (e.g., dotfiles symlink whose target file is not created yet).
+	target, err := os.Readlink(path)
+	if err != nil || target == "" {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return filepath.Clean(target)
 }

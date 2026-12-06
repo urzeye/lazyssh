@@ -41,7 +41,7 @@ func TestAddHostBeforeMatchingDefaults(t *testing.T) {
 			if err := repo.AddServer(domain.Server{Alias: tc.alias, Host: "192.0.2.1", User: "specific"}); err != nil {
 				t.Fatal(err)
 			}
-			servers, err := repo.ListServers("")
+			servers, err := repo.ListServers()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +74,7 @@ func TestManagedAddOrdersOnlyWritableFile(t *testing.T) {
 	if err := repo.AddServer(domain.Server{Alias: "newhost", Host: "192.0.2.1", User: "specific"}); err != nil {
 		t.Fatal(err)
 	}
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}

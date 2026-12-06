@@ -17,18 +17,19 @@ package domain
 import "time"
 
 type Server struct {
-	Alias         string
-	Aliases       []string
-	Host          string
-	User          string
-	Port          int
-	IdentityFiles []string
-	SourceFile    string
-	Readonly      bool
-	Tags          []string
-	LastSeen      time.Time
-	PinnedAt      time.Time
-	SSHCount      int
+	Alias          string
+	Aliases        []string
+	Host           string
+	User           string
+	Port           int
+	IdentityFiles  []string
+	SourceFile     string
+	Readonly       bool
+	ReadonlyReason string
+	Tags           []string
+	LastSeen       time.Time
+	PinnedAt       time.Time
+	SSHCount       int
 
 	// Additional SSH config fields
 	// Connection and proxy settings

@@ -29,7 +29,6 @@ type Repository struct {
 	readConfigPath  string
 	writeConfigPath string
 	readOnly        bool
-	fileSystem      FileSystem
 	metadataManager *metadataManager
 	logger          *zap.SugaredLogger
 }
@@ -42,25 +41,19 @@ func NewRepository(logger *zap.SugaredLogger, configPath, metaDataPath string) p
 // NewRepositoryWithWritePath creates a repository that reads from a root SSH
 // config and writes mutations to a managed SSH config file.
 func NewRepositoryWithWritePath(logger *zap.SugaredLogger, readConfigPath, writeConfigPath, metaDataPath string) ports.ServerRepository {
-	return newRepositoryWithFS(logger, readConfigPath, writeConfigPath, metaDataPath, DefaultFileSystem{}, false)
+	return newRepository(logger, readConfigPath, writeConfigPath, metaDataPath, false)
 }
 
 // NewReadOnlyRepository creates a repository that can read SSH config data but
 // rejects all SSH config mutations.
 func NewReadOnlyRepository(logger *zap.SugaredLogger, configPath, metaDataPath string) ports.ServerRepository {
-	return newRepositoryWithFS(logger, configPath, configPath, metaDataPath, DefaultFileSystem{}, true)
+	return newRepository(logger, configPath, configPath, metaDataPath, true)
 }
 
-// NewRepositoryWithFS creates a new SSH config repository with a custom filesystem.
-func NewRepositoryWithFS(logger *zap.SugaredLogger, readConfigPath, writeConfigPath string, metaDataPath string, fs FileSystem) ports.ServerRepository {
-	return newRepositoryWithFS(logger, readConfigPath, writeConfigPath, metaDataPath, fs, false)
-}
-
-func newRepositoryWithFS(
+func newRepository(
 	logger *zap.SugaredLogger,
 	readConfigPath, writeConfigPath string,
 	metaDataPath string,
-	fs FileSystem,
 	readOnly bool,
 ) ports.ServerRepository {
 	if writeConfigPath == "" {
@@ -72,14 +65,12 @@ func newRepositoryWithFS(
 		readConfigPath:  readConfigPath,
 		writeConfigPath: writeConfigPath,
 		readOnly:        readOnly,
-		fileSystem:      fs,
 		metadataManager: newMetadataManager(metaDataPath, logger),
 	}
 }
 
-// ListServers returns all servers matching the query pattern.
-// Empty query returns all servers.
-func (r *Repository) ListServers(query string) ([]domain.Server, error) {
+// ListServers returns all servers from the SSH config and included files.
+func (r *Repository) ListServers() ([]domain.Server, error) {
 	servers, err := r.loadAllServers()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
@@ -93,11 +84,7 @@ func (r *Repository) ListServers(query string) ([]domain.Server, error) {
 	if r.readOnly {
 		r.markServersReadOnly(servers)
 	}
-	if query == "" {
-		return servers, nil
-	}
-
-	return r.filterServers(servers, query), nil
+	return servers, nil
 }
 
 // GetHostConfig returns the directives declared directly in a single host block

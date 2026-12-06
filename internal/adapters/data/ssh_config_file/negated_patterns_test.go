@@ -32,7 +32,7 @@ func TestSavePreservesNegatedPatterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRepository(zap.NewNop().Sugar(), path, filepath.Join(dir, "metadata.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestIncludedNegatedPatternsAreNotAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRepository(zap.NewNop().Sugar(), path, filepath.Join(dir, "metadata.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}

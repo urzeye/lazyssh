@@ -15,7 +15,6 @@
 package ssh_config_file
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,42 +41,6 @@ func insertHost(hosts []*ssh_config.Host, host *ssh_config.Host, alias string) [
 		return slices.Insert(hosts, i, host)
 	}
 	return append(hosts, host)
-}
-
-// filterServers filters servers based on the query string.
-func (r *Repository) filterServers(servers []domain.Server, query string) []domain.Server {
-	query = strings.ToLower(query)
-	filtered := make([]domain.Server, 0)
-
-	for _, server := range servers {
-		if r.matchesQuery(server, query) {
-			filtered = append(filtered, server)
-		}
-	}
-
-	return filtered
-}
-
-// matchesQuery checks if any field of the server matches the query string.
-func (r *Repository) matchesQuery(server domain.Server, query string) bool {
-	fields := []string{
-		strings.ToLower(server.Host),
-		strings.ToLower(server.User),
-	}
-	for _, tag := range server.Tags {
-		fields = append(fields, strings.ToLower(tag))
-	}
-	for _, alias := range server.Aliases {
-		fields = append(fields, strings.ToLower(alias))
-	}
-
-	for _, field := range fields {
-		if strings.Contains(field, query) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // findHostByAlias finds a host by its alias in the SSH config.
@@ -112,15 +75,6 @@ func (r *Repository) createHostFromServer(server domain.Server) *ssh_config.Host
 		SpaceBeforeComment: strings.Repeat(" ", 4),
 	}
 
-	// Basic config - always present
-	r.addKVNodeIfNotEmpty(host, "HostName", server.Host)
-	r.addKVNodeIfNotEmpty(host, "User", server.User)
-	if server.Port != 0 {
-		r.addKVNodeIfNotEmpty(host, "Port", fmt.Sprintf("%d", server.Port))
-	}
-	for _, identityFile := range server.IdentityFiles {
-		r.addKVNodeIfNotEmpty(host, "IdentityFile", normalizeIdentityFilePath(identityFile))
-	}
 	r.updateHostNodes(host, server)
 
 	return host
@@ -155,10 +109,6 @@ func matchBoundaryIndex(nodes []ssh_config.Node) int {
 // insertKVNodeAfterLastKV inserts a KV node immediately after the last existing KV node in the host.
 // This preserves any trailing non-KV nodes (blank lines, comments) that may exist after the host's
 // configuration block, preventing formatting shifts when adding new fields to a host entry.
-//
-// Example: If a host block has trailing blank lines separating it from the next host entry,
-// this function ensures new fields are inserted before those blank lines, maintaining the
-// visual separation between host blocks.
 func (r *Repository) insertKVNodeAfterLastKV(host *ssh_config.Host, kvNode *ssh_config.KV) {
 	boundary := matchBoundaryIndex(host.Nodes)
 
@@ -212,88 +162,10 @@ func removeNodesByKey(nodes []ssh_config.Node, key string) []ssh_config.Node {
 	return append(filtered, nodes[boundary:]...)
 }
 
-type hostOptionUpdate struct {
-	key     string
-	aliases []string
-	value   string
-}
-
 // updateHostNodes updates the nodes of an existing host with new server details.
 func (r *Repository) updateHostNodes(host *ssh_config.Host, newServer domain.Server) {
-	// Handle Port - include if explicitly set (even if it's 22)
-	portValue := ""
-	if newServer.Port != 0 {
-		portValue = fmt.Sprintf("%d", newServer.Port)
-	}
-
-	// OpenSSH uses the first value for single-value directives, including proxy
-	// directives. Keeping updates in an ordered slice preserves existing node
-	// positions and makes new-host serialization deterministic.
-	updates := []hostOptionUpdate{
-		{key: "hostname", value: newServer.Host},
-		{key: "user", value: newServer.User},
-		{key: "port", value: portValue},
-		{key: "proxyjump", value: newServer.ProxyJump},
-		{key: "proxycommand", value: newServer.ProxyCommand},
-		{key: "remotecommand", value: newServer.RemoteCommand},
-		{key: "requesttty", value: newServer.RequestTTY},
-		{key: "sessiontype", value: newServer.SessionType},
-		{key: "connecttimeout", value: newServer.ConnectTimeout},
-		{key: "connectionattempts", value: newServer.ConnectionAttempts},
-		{key: "bindaddress", value: newServer.BindAddress},
-		{key: "bindinterface", value: newServer.BindInterface},
-		{key: "addressfamily", value: newServer.AddressFamily},
-		{key: "exitonforwardfailure", value: newServer.ExitOnForwardFailure},
-		{key: "ipqos", value: newServer.IPQoS},
-		{key: "canonicalizehostname", value: newServer.CanonicalizeHostname},
-		{key: "canonicaldomains", value: newServer.CanonicalDomains},
-		{key: "canonicalizefallbacklocal", value: newServer.CanonicalizeFallbackLocal},
-		{key: "canonicalizemaxdots", value: newServer.CanonicalizeMaxDots},
-		{key: "canonicalizepermittedcnames", value: newServer.CanonicalizePermittedCNAMEs},
-		{key: "clearallforwardings", value: newServer.ClearAllForwardings},
-		{key: "gatewayports", value: newServer.GatewayPorts},
-		{key: "pubkeyauthentication", value: newServer.PubkeyAuthentication},
-		{key: "passwordauthentication", value: newServer.PasswordAuthentication},
-		{key: "preferredauthentications", value: newServer.PreferredAuthentications},
-		{key: "pubkeyacceptedalgorithms", aliases: []string{"pubkeyacceptedkeytypes"}, value: newServer.PubkeyAcceptedAlgorithms},
-		{key: "hostbasedacceptedalgorithms", aliases: []string{"hostbasedkeytypes", "hostbasedacceptedkeytypes"}, value: newServer.HostbasedAcceptedAlgorithms},
-		{key: "identitiesonly", value: newServer.IdentitiesOnly},
-		{key: "addkeystoagent", value: newServer.AddKeysToAgent},
-		{key: "identityagent", value: newServer.IdentityAgent},
-		{key: "kbdinteractiveauthentication", aliases: []string{"challengeresponseauthentication"}, value: newServer.KbdInteractiveAuthentication},
-		{key: "numberofpasswordprompts", value: newServer.NumberOfPasswordPrompts},
-		{key: "forwardagent", value: newServer.ForwardAgent},
-		{key: "forwardx11", value: newServer.ForwardX11},
-		{key: "forwardx11trusted", value: newServer.ForwardX11Trusted},
-		{key: "controlmaster", value: newServer.ControlMaster},
-		{key: "controlpath", value: newServer.ControlPath},
-		{key: "controlpersist", value: newServer.ControlPersist},
-		{key: "serveraliveinterval", value: newServer.ServerAliveInterval},
-		{key: "serveralivecountmax", value: newServer.ServerAliveCountMax},
-		{key: "compression", value: newServer.Compression},
-		{key: "tcpkeepalive", value: newServer.TCPKeepAlive},
-		{key: "batchmode", value: newServer.BatchMode},
-		{key: "stricthostkeychecking", value: newServer.StrictHostKeyChecking},
-		{key: "checkhostip", value: newServer.CheckHostIP},
-		{key: "fingerprinthash", value: newServer.FingerprintHash},
-		{key: "userknownhostsfile", value: newServer.UserKnownHostsFile},
-		{key: "hostkeyalgorithms", value: newServer.HostKeyAlgorithms},
-		{key: "macs", value: newServer.MACs},
-		{key: "ciphers", value: newServer.Ciphers},
-		{key: "kexalgorithms", value: newServer.KexAlgorithms},
-		{key: "verifyhostkeydns", value: newServer.VerifyHostKeyDNS},
-		{key: "updatehostkeys", value: newServer.UpdateHostKeys},
-		{key: "hashknownhosts", value: newServer.HashKnownHosts},
-		{key: "visualhostkey", value: newServer.VisualHostKey},
-		{key: "localcommand", value: newServer.LocalCommand},
-		{key: "permitlocalcommand", value: newServer.PermitLocalCommand},
-		{key: "escapechar", value: newServer.EscapeChar},
-		{key: "loglevel", value: newServer.LogLevel},
-	}
-
-	// Update or remove nodes based on value
-	for _, update := range updates {
-		r.setHostOptionGroup(host, update.key, update.aliases, update.value)
+	for _, spec := range sshSingleOptions {
+		r.setHostOptionGroup(host, spec, spec.read(&newServer))
 	}
 
 	// Replace multi-value entries entirely to reflect the new state
@@ -330,145 +202,42 @@ func (r *Repository) updateHostNodes(host *ssh_config.Host, newServer domain.Ser
 	}
 }
 
-func matchesOptionGroup(nodeKey, canonical string, aliases []string) bool {
-	if strings.EqualFold(nodeKey, canonical) {
-		return true
-	}
-	for _, alias := range aliases {
-		if strings.EqualFold(nodeKey, alias) {
-			return true
-		}
-	}
-	return false
-}
-
-func (r *Repository) setHostOptionGroup(host *ssh_config.Host, key string, aliases []string, value string) {
+func (r *Repository) setHostOptionGroup(host *ssh_config.Host, spec sshOptionSpec, value string) {
 	boundary := matchBoundaryIndex(host.Nodes)
 	hostNodes := host.Nodes[:boundary]
-	matchTail := host.Nodes[boundary:]
 
-	if value == "" {
-		filtered := make([]ssh_config.Node, 0, len(host.Nodes))
-		for _, node := range hostNodes {
-			if kvNode, ok := node.(*ssh_config.KV); ok && matchesOptionGroup(kvNode.Key, key, aliases) {
-				continue
-			}
-			filtered = append(filtered, node)
+	hasMatch := false
+	for _, node := range hostNodes {
+		if kvNode, ok := node.(*ssh_config.KV); ok && spec.matches(kvNode.Key) {
+			hasMatch = true
+			break
 		}
-		filtered = append(filtered, matchTail...)
-		host.Nodes = filtered
+	}
+
+	if !hasMatch {
+		if value != "" {
+			r.addKVNodeIfNotEmpty(host, spec.canonical, value)
+		}
 		return
 	}
 
 	// Update the first matching directive (canonical or deprecated alias) in place
-	// and remove any redundant duplicate directives in the same group, without
-	// crossing into any trailing Match section attached to host.Nodes.
-	updated := false
+	// when value is non-empty, and remove any redundant duplicates (or all matches
+	// when value is empty), without crossing into any trailing Match section.
+	kept := false
 	filtered := make([]ssh_config.Node, 0, len(host.Nodes))
 	for _, node := range hostNodes {
-		if kvNode, ok := node.(*ssh_config.KV); ok && matchesOptionGroup(kvNode.Key, key, aliases) {
-			if !updated {
+		if kvNode, ok := node.(*ssh_config.KV); ok && spec.matches(kvNode.Key) {
+			if value != "" && !kept {
 				kvNode.Value = value
 				filtered = append(filtered, kvNode)
-				updated = true
+				kept = true
 			}
 			continue
 		}
 		filtered = append(filtered, node)
 	}
-	filtered = append(filtered, matchTail...)
-	host.Nodes = filtered
-	if updated {
-		return
-	}
-
-	kvNode := &ssh_config.KV{
-		Key:          r.getProperKeyCase(key),
-		Value:        value,
-		LeadingSpace: 4,
-	}
-	r.insertKVNodeAfterLastKV(host, kvNode)
-}
-
-// getProperKeyCase returns the proper case for known SSH config keys.
-// Reference: https://www.ssh.com/academy/ssh/config
-func (r *Repository) getProperKeyCase(key string) string {
-	keyMap := map[string]string{
-		"hostname":                        "HostName",
-		"user":                            "User",
-		"port":                            "Port",
-		"identityfile":                    "IdentityFile",
-		"proxycommand":                    "ProxyCommand",
-		"proxyjump":                       "ProxyJump",
-		"remotecommand":                   "RemoteCommand",
-		"requesttty":                      "RequestTTY",
-		"sessiontype":                     "SessionType",
-		"connecttimeout":                  "ConnectTimeout",
-		"connectionattempts":              "ConnectionAttempts",
-		"bindaddress":                     "BindAddress",
-		"bindinterface":                   "BindInterface",
-		"addressfamily":                   "AddressFamily",
-		"exitonforwardfailure":            "ExitOnForwardFailure",
-		"ipqos":                           "IPQoS",
-		"canonicalizehostname":            "CanonicalizeHostname",
-		"canonicaldomains":                "CanonicalDomains",
-		"canonicalizefallbacklocal":       "CanonicalizeFallbackLocal",
-		"canonicalizemaxdots":             "CanonicalizeMaxDots",
-		"canonicalizepermittedcnames":     "CanonicalizePermittedCNAMEs",
-		"localforward":                    "LocalForward",
-		"remoteforward":                   "RemoteForward",
-		"dynamicforward":                  "DynamicForward",
-		"clearallforwardings":             "ClearAllForwardings",
-		"gatewayports":                    "GatewayPorts",
-		"pubkeyauthentication":            "PubkeyAuthentication",
-		"passwordauthentication":          "PasswordAuthentication",
-		"preferredauthentications":        "PreferredAuthentications",
-		"pubkeyacceptedalgorithms":        "PubkeyAcceptedAlgorithms",
-		"pubkeyacceptedkeytypes":          "PubkeyAcceptedAlgorithms", // Deprecated alias (since OpenSSH 8.5)
-		"hostbasedacceptedalgorithms":     "HostbasedAcceptedAlgorithms",
-		"hostbasedkeytypes":               "HostbasedAcceptedAlgorithms", // Deprecated alias (since OpenSSH 8.5)
-		"hostbasedacceptedkeytypes":       "HostbasedAcceptedAlgorithms", // Deprecated alias (since OpenSSH 8.5)
-		"identitiesonly":                  "IdentitiesOnly",
-		"addkeystoagent":                  "AddKeysToAgent",
-		"identityagent":                   "IdentityAgent",
-		"kbdinteractiveauthentication":    "KbdInteractiveAuthentication",
-		"challengeresponseauthentication": "KbdInteractiveAuthentication", // Deprecated alias
-		"numberofpasswordprompts":         "NumberOfPasswordPrompts",
-		"forwardagent":                    "ForwardAgent",
-		"forwardx11":                      "ForwardX11",
-		"forwardx11trusted":               "ForwardX11Trusted",
-		"controlmaster":                   "ControlMaster",
-		"controlpath":                     "ControlPath",
-		"controlpersist":                  "ControlPersist",
-		"serveraliveinterval":             "ServerAliveInterval",
-		"serveralivecountmax":             "ServerAliveCountMax",
-		"compression":                     "Compression",
-		"tcpkeepalive":                    "TCPKeepAlive",
-		"stricthostkeychecking":           "StrictHostKeyChecking",
-		"checkhostip":                     "CheckHostIP",
-		"fingerprinthash":                 "FingerprintHash",
-		"verifyhostkeydns":                "VerifyHostKeyDNS",
-		"updatehostkeys":                  "UpdateHostKeys",
-		"hashknownhosts":                  "HashKnownHosts",
-		"visualhostkey":                   "VisualHostKey",
-		"userknownhostsfile":              "UserKnownHostsFile",
-		"hostkeyalgorithms":               "HostKeyAlgorithms",
-		"macs":                            "MACs",
-		"ciphers":                         "Ciphers",
-		"kexalgorithms":                   "KexAlgorithms",
-		"localcommand":                    "LocalCommand",
-		"permitlocalcommand":              "PermitLocalCommand",
-		"escapechar":                      "EscapeChar",
-		"sendenv":                         "SendEnv",
-		"setenv":                          "SetEnv",
-		"loglevel":                        "LogLevel",
-		"batchmode":                       "BatchMode",
-	}
-
-	if properCase, exists := keyMap[strings.ToLower(key)]; exists {
-		return properCase
-	}
-	return key
+	host.Nodes = append(filtered, host.Nodes[boundary:]...)
 }
 
 // convertCLIForwardToConfigFormat converts CLI format forwarding spec to SSH config format.

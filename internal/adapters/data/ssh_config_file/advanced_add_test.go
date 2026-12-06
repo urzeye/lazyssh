@@ -37,7 +37,7 @@ func TestAddServerRetainsAdvancedOptions(t *testing.T) {
 	if err := repo.AddServer(server); err != nil {
 		t.Fatal(err)
 	}
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}

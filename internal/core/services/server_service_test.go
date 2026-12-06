@@ -32,7 +32,7 @@ type mockServerRepository struct {
 	recorded *[]string
 }
 
-func (m mockServerRepository) ListServers(query string) ([]domain.Server, error) {
+func (m mockServerRepository) ListServers() ([]domain.Server, error) {
 	cloned := make([]domain.Server, len(m.servers))
 	copy(cloned, m.servers)
 	return cloned, nil

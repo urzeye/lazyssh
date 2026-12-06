@@ -76,7 +76,7 @@ func NewServerService(logger *zap.SugaredLogger, sr ports.ServerRepository) port
 
 // ListServers returns a list of servers sorted with pinned on top.
 func (s *serverService) ListServers(query string) ([]domain.Server, error) {
-	servers, err := s.serverRepository.ListServers("")
+	servers, err := s.serverRepository.ListServers()
 	if err != nil {
 		s.logger.Errorw("failed to list servers", "error", err)
 		return nil, err

@@ -181,7 +181,7 @@ func TestUpdateServerDoesNotInsertExtraBlankLines(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -215,5 +215,138 @@ func TestUpdateServerDoesNotInsertExtraBlankLines(t *testing.T) {
 `
 	if string(configAfterUpdate) != expected {
 		t.Fatalf("updated config = %q, want %q", string(configAfterUpdate), expected)
+	}
+}
+
+func TestCRLFConfigRoundTripDoesNotInsertBlankLines(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config")
+	metadataPath := filepath.Join(tempDir, "metadata.json")
+
+	crlfConfig := "Include conf.d/*.conf # keep comment\r\n\r\n" +
+		"Host win-box\r\n" +
+		"    HostName 10.0.0.50\r\n" +
+		"    Port 2222\r\n" +
+		"    User alice\r\n"
+	if err := os.WriteFile(configPath, []byte(crlfConfig), 0o600); err != nil {
+		t.Fatalf("write CRLF config: %v", err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
+	servers, err := repo.ListServers()
+	if err != nil {
+		t.Fatalf("ListServers() error = %v", err)
+	}
+	if len(servers) != 1 || servers[0].Alias != "win-box" || servers[0].Host != "10.0.0.50" || servers[0].Port != 2222 || servers[0].User != "alice" {
+		t.Fatalf("unexpected server parsed from CRLF config: %+v", servers)
+	}
+
+	for _, user := range []string{"bob", "charlie"} {
+		current, err := repo.GetHostConfig(servers[0])
+		if err != nil {
+			t.Fatalf("GetHostConfig() error = %v", err)
+		}
+		updated := current
+		updated.User = user
+		if err := repo.UpdateServer(current, updated); err != nil {
+			t.Fatalf("UpdateServer(%s) error = %v", user, err)
+		}
+	}
+
+	saved, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	text := string(saved)
+	if strings.Contains(text, "\r") {
+		t.Fatalf("saved config still contains CR bytes:\n%q", text)
+	}
+	if strings.Contains(text, "\n\n    HostName") ||
+		strings.Contains(text, "\n\n    Port") ||
+		strings.Contains(text, "\n\n    User") {
+		t.Fatalf("CRLF round-trip exploded directives with blank lines:\n%q", text)
+	}
+
+	expected := "Include conf.d/*.conf # keep comment\n\n" +
+		"Host win-box\n" +
+		"    HostName 10.0.0.50\n" +
+		"    Port 2222\n" +
+		"    User charlie\n"
+	if text != expected {
+		t.Fatalf("saved config = %q, want %q", text, expected)
+	}
+}
+
+func TestSingleOptionSpecsAndDeprecatedAliasUpdateAndClear(t *testing.T) {
+	if len(sshSingleOptions) != 59 {
+		t.Fatalf("len(sshSingleOptions) = %d, want 59", len(sshSingleOptions))
+	}
+	seen := make(map[string]struct{}, len(sshSingleOptions))
+	for _, spec := range sshSingleOptions {
+		lower := strings.ToLower(spec.canonical)
+		if _, dup := seen[lower]; dup {
+			t.Fatalf("duplicate canonical key in sshSingleOptions: %s", spec.canonical)
+		}
+		seen[lower] = struct{}{}
+	}
+
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config")
+	metadataPath := filepath.Join(tempDir, "metadata.json")
+	initial := `Host legacy
+    HostName 10.9.0.1
+    PubkeyAcceptedKeyTypes ssh-ed25519
+    PubkeyAcceptedAlgorithms ssh-rsa
+    ChallengeResponseAuthentication no
+    HostbasedKeyTypes ssh-ed25519
+
+Match host *.keep
+    ChallengeResponseAuthentication yes
+`
+	if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
+	servers, err := repo.ListServers()
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("ListServers() = %+v, %v", servers, err)
+	}
+	got := servers[0]
+	if got.PubkeyAcceptedAlgorithms != "ssh-ed25519" ||
+		got.KbdInteractiveAuthentication != "no" ||
+		got.HostbasedAcceptedAlgorithms != "ssh-ed25519" {
+		t.Fatalf("deprecated aliases not read in first-match order: %+v", got)
+	}
+
+	// Update one alias, clear the other two; trailing Match block must stay intact.
+	updated := got
+	updated.PubkeyAcceptedAlgorithms = "+ssh-rsa"
+	updated.KbdInteractiveAuthentication = ""
+	updated.HostbasedAcceptedAlgorithms = ""
+	if err := repo.UpdateServer(got, updated); err != nil {
+		t.Fatalf("UpdateServer() error = %v", err)
+	}
+
+	saved, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(saved)
+	matchIdx := strings.Index(text, "Match host *.keep")
+	if matchIdx < 0 {
+		t.Fatalf("Match block missing:\n%s", text)
+	}
+	hostPart := text[:matchIdx]
+	matchPart := text[matchIdx:]
+
+	if strings.Count(hostPart, "PubkeyAccepted") != 1 || !strings.Contains(hostPart, "+ssh-rsa") {
+		t.Fatalf("expected single updated PubkeyAccepted directive before Match:\n%s", hostPart)
+	}
+	if strings.Contains(hostPart, "ChallengeResponseAuthentication") || strings.Contains(hostPart, "HostbasedKeyTypes") {
+		t.Fatalf("cleared deprecated aliases still present before Match:\n%s", hostPart)
+	}
+	if !strings.Contains(matchPart, "ChallengeResponseAuthentication yes") {
+		t.Fatalf("Match block directive was unexpectedly modified:\n%s", matchPart)
 	}
 }
