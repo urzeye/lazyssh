@@ -1,84 +1,95 @@
 <div align="center">
-  <img src="./docs/logo.png" alt="lazyssh logo" width="160" />
+  <img src="./docs/logo.svg" alt="lazyssh logo" width="108" />
   <h1>lazyssh</h1>
-  <p>A keyboard-driven terminal UI for managing OpenSSH configs and connections.</p>
-  <p>English | <a href="README.zh-CN.md">简体中文</a></p>
+  <p><strong>A keyboard-driven OpenSSH terminal UI for multi-file configs, dotfiles, and daily tunnels.</strong></p>
   <p>
-    <a href="https://github.com/urzeye/lazyssh/releases"><img src="https://img.shields.io/github/v/release/urzeye/lazyssh?style=flat-square&color=blue" alt="GitHub release" /></a>
-    <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/urzeye/lazyssh?style=flat-square&color=00ADD8" alt="Go Version" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/urzeye/lazyssh?style=flat-square&color=green" alt="License" /></a>
-    <a href="https://github.com/urzeye/lazyssh/actions/workflows/go.yml"><img src="https://img.shields.io/github/actions/workflow/status/urzeye/lazyssh/go.yml?branch=main&style=flat-square" alt="Build Status" /></a>
-    <a href="https://github.com/urzeye/lazyssh/releases"><img src="https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-lightgrey?style=flat-square" alt="Platform" /></a>
+    English · <a href="README.zh-CN.md">简体中文</a>
   </p>
+  <p>
+    <a href="https://github.com/urzeye/lazyssh/releases"><img src="https://img.shields.io/github/v/release/urzeye/lazyssh?style=flat-square&color=10b981" alt="GitHub release" /></a>
+    <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/urzeye/lazyssh?style=flat-square&color=0284c7" alt="Go Version" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/urzeye/lazyssh?style=flat-square&color=334155" alt="License" /></a>
+    <a href="https://github.com/urzeye/lazyssh/actions/workflows/go.yml"><img src="https://img.shields.io/github/actions/workflow/status/urzeye/lazyssh/go.yml?branch=main&style=flat-square" alt="Build Status" /></a>
+    <a href="https://github.com/urzeye/lazyssh/releases"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-475569?style=flat-square" alt="Platform" /></a>
+  </p>
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#interface">Interface</a> ·
+    <a href="#installation">Install</a> ·
+    <a href="#cli-usage">CLI</a> ·
+    <a href="#managed-mode-dotfiles-workflow">Managed Mode</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#security">Security</a>
+  </p>
+  <br />
+  <img src="./docs/preview-main.png" alt="lazyssh main view in managed mode showing multi-file hosts, tags, details, and active sessions" width="920" />
 </div>
 
 > [!NOTE]
-> This repository is an independently maintained fork of [Adembc/lazyssh](https://github.com/Adembc/lazyssh). The upstream repository is no longer actively maintained; this fork continues development with support for multi-file `Include` trees, dotfiles-friendly managed writes, safer edits, and daily SSH/SFTP/SCP workflows. Credit for the original design and codebase goes to [Adembc](https://github.com/Adembc).
+> Independently maintained fork of [Adembc/lazyssh](https://github.com/Adembc/lazyssh). Because the upstream repository is no longer actively maintained, this fork continues development with recursive `Include` trees, dotfiles-friendly managed writes, safer OpenSSH-compliant edits, and daily SSH / SFTP / SCP workflows. Original design and codebase credit goes to [Adembc](https://github.com/Adembc).
 
 ---
 
 ## Features
 
-### Multi-file SSH Config & Dotfiles Support
-- **Recursive `Include` parsing**: Reads full OpenSSH `Include` hierarchies (including `~`, relative paths resolved against `~/.ssh` per OpenSSH rules, and globs such as `~/.ssh/config.d/*.conf` or OrbStack/Colima configs) in OpenSSH evaluation order, and safely skips `Match` blocks.
-- **Effective config resolution**: Displays the effective parameters a host inherits from `Host *` and wildcard patterns (e.g. `Host lab-*`), matching OpenSSH first-match rules, while editing and cloning read only the host's own explicit directives without baking inherited `Host *` defaults into the host block.
-- **Managed mode (`--managed-mode`)**: Reads the full config tree from your root config while writing all additions, edits, and deletions only to a dedicated local file (default `~/.ssh/config.local`), leaving version-controlled dotfiles untouched.
-- **Origin indicators & read-only protection**: Writable hosts are marked with `🏠`; read-only hosts (from included/unmanaged files, `--ssh-config-readonly`, or aliases split across multiple `Host` blocks such as a shared `Host prod staging` plus a per-host block) are marked with `🔗` and protected against edits and deletion. Split hosts are automatically expanded into individual entries and remain connectable, inspectable, and cloneable (`C`).
-- **Safe config writes**:
-  - Writes to a temporary file in the target directory and atomically replaces the config via `os.Rename` using `0600` permissions.
-  - Preserves symlinks by writing directly to the resolved target file.
-  - Stores backups under `~/.lazyssh/backups/` (isolated by a hash of the target config path so they are never matched by `Include config.*` / `Include config.d/*` globs): a one-time baseline (`<name>-<hash>.original.backup`) before the first edit plus up to 10 rolling backups (`<name>-<hash>-<unix-ms>-lazyssh.backup`).
-  - Inserts newly created hosts before matching wildcard blocks so specific host rules take precedence over defaults.
-  - Normalizes `IdentityFile` paths inside `$HOME` to portable `~/.ssh/...` notation and preserves quoted host patterns and negated patterns (`Host !foo`).
-- **Separate metadata & backup storage**: Tags, pins, SSH counts, and last-seen timestamps live in `~/.lazyssh/metadata.json`; sort/theme preferences live in `~/.lazyssh/settings.json`; config backups live in `~/.lazyssh/backups/`; logs are written to `~/.lazyssh/lazyssh.log`. Editing tags never rewrites your SSH config.
+### Multi-file OpenSSH & Dotfiles First
+- **Recursive `Include` resolution**: Expands full OpenSSH `Include` hierarchies (`~`, relative paths resolved against `~/.ssh`, globs like `~/.ssh/config.d/*.conf`, and OrbStack/Colima configs) in OpenSSH evaluation order while safely respecting `Match` boundaries.
+- **Inherited view vs. local edits**: Displays effective parameters inherited from `Host *` and wildcard patterns (`Host lab-*`) using OpenSSH first-match rules, while editing (`e`) and cloning (`C`) read only the host block's explicit directives so defaults are never baked into individual hosts.
+- **Managed mode (`--managed-mode`)**: Reads the complete config tree from your root config while writing all additions, edits, and deletions strictly to a dedicated local file (default `~/.ssh/config.local`), keeping version-controlled dotfiles clean.
+- **Origin badges & split-host guards**: Writable single-block hosts show `🏠`; read-only hosts (from external includes, `--ssh-config-readonly`, or aliases split across multiple `Host` blocks such as a shared `Host prod staging` plus per-host blocks) show `🔗` and block destructive edits while remaining connectable, inspectable, and cloneable (`C`).
+- **Atomic, symlink-safe writes & isolated backups**:
+  - Writes to a same-directory temp file and atomically swaps via `os.Rename` with `0600` permissions, preserving symlinks (including dangling targets) and CRLF-safe formatting.
+  - Stores backups under `~/.lazyssh/backups/` (isolated by target-path hash so `Include config.*` / `Include config.d/*` globs never load backups): one baseline `<name>-<hash>.original.backup` plus up to 10 rolling `<name>-<hash>-<unix-ms>-lazyssh.backup` snapshots.
+  - Inserts new hosts ahead of matching wildcard blocks, normalizes `$HOME` `IdentityFile` paths to portable `~/.ssh/...` (quoting paths with spaces), and preserves quoted and negated patterns (`Host !foo`).
+- **Decoupled local state**: Tags, pins, SSH counts, and last-seen timestamps live in `~/.lazyssh/metadata.json`; sort/theme settings in `~/.lazyssh/settings.json`; backups in `~/.lazyssh/backups/`; logs in `~/.lazyssh/lazyssh.log`. Editing tags never touches your SSH config.
 
-### Terminal Workflow
-- **Fuzzy search & quick focus**: Search across alias, hostname/IP, user, and tags with relevance ranking. Jump directly to Search (`0` / `/`), Server List (`1`), or Details (`2`), and scroll with `j`/`k`.
-- **Direct SSH, SFTP & SCP helpers**:
-  - `Enter` launches the system `ssh` client directly with native terminal output and pauses for Enter on connection failures so you can read stderr before returning to the TUI.
-  - `F` launches the system `sftp` client for the selected host using the active `-F` root config.
-  - `P` opens an interactive SCP upload/download command builder with live preview and clipboard copy.
-  - `c` copies a standalone `ssh` command; `h` copies the host address (`HostName`/IP, falling back to alias).
-- **Host creation helpers**:
-  - `a` opens a 5-tab editor (`Basic`, `Connection`, `Forwarding`, `Authentication`, `Advanced`) with contextual field help and local key / `known_hosts` autocomplete. `Host/IP` (`HostName`) is optional (OpenSSH falls back to the alias or inherited config); `SetEnv` accepts space-separated entries with quotes for values containing spaces (e.g. `NO_PROXY=localhost,127.0.0.1 MSG="hello world"`).
-  - `C` clones the selected host into a prefilled Add form with a unique alias and cleared stats.
-  - `v` parses a pasted `ssh` command from the clipboard into the Add form without executing anything.
-- **Port forwarding, ping & active sessions**:
-  - `f` / `x` starts Local (`-L`), Remote (`-R`), or Dynamic SOCKS5 (`-D`) tunnels (forward-only or forward+SSH) and stops background tunnels started by lazyssh.
-  - `g` resolves the host with `ssh -G -F <config>` and measures TCP reachability.
-  - A read-only **Active Sessions** panel auto-refreshes every 10 seconds to show running local `ssh` client processes.
+### Daily Terminal Workflow
+- **Fuzzy search & instant focus**: Relevance-ranked search across alias, hostname/IP, user, and tags. Jump directly between Search (`0` / `/`), Servers (`1`), and Details (`2`) with full `j`/`k` navigation and scrolling.
+- **Direct OpenSSH, SFTP & SCP**:
+  - `Enter` invokes system `ssh` directly with native terminal I/O and pauses on connection errors (`exit 255`) so stderr stays readable before returning to the TUI.
+  - `F` opens system `sftp` using your active `-F` root config.
+  - `P` builds ready-to-copy `scp` upload/download commands with live preview and optional `Legacy SCP (-O)` escaping.
+  - `c` copies a standalone `ssh` command; `h` copies the target host address.
+- **Fast host creation**:
+  - `a` opens a 5-tab editor (`Basic`, `Conn`, `Fwd`, `Auth`, `Adv`) with contextual field help and local key / `known_hosts` autocomplete. `Host/IP` is optional, unknown valid dropdown values are preserved untouched, and `SetEnv` accepts space-separated tokens with quotes (e.g. `NO_PROXY=localhost,127.0.0.1 ENV=production`).
+  - `C` clones any host (including read-only or split-block entries) into a prefilled editable Add form.
+  - `v` safely parses a pasted `ssh` command or `ssh://` URI from the clipboard without executing anything.
+- **Tunnels, TCP Ping, Active Sessions & Themes**:
+  - `f` / `x` starts Local (`-L`), Remote (`-R`), or Dynamic SOCKS5 (`-D`) forwards (including Unix domain sockets) with startup failure detection and one-key stop.
+  - `g` resolves the effective target via `ssh -G -F <config>` and measures TCP latency.
+  - **Active Sessions** auto-refreshes every 10s with low overhead (`kern.procargs2` on macOS, `/proc` on Linux, `Toolhelp32` fast-path on Windows).
+  - `T` toggles between calibrated **Dark** and **Light** themes, persisted automatically.
 
 ---
 
-## Screenshots
+## Interface
 
-<details>
-<summary>Show screenshots</summary>
-<br>
+### Light Theme & Fuzzy Search
+Press `T` to switch themes at any time, and `/` or `0` to filter by alias, host, user, or tags (`Enter` keeps the filter and focuses the list; `Esc` clears and collapses).
 
-**Host list, details & active sessions**
+<p align="center">
+  <img src="./docs/preview-search-light.png" alt="lazyssh light theme with collapsible fuzzy search" width="880" />
+</p>
 
-<img src="./docs/list server.png" alt="Host list view and active sessions" width="880" />
+### 5-Tab Host Editor & Contextual Help
+Press `a` to add or `e` to edit writable hosts across five structured tabs with live validation, path completion, and inline OpenSSH documentation.
 
-**Fuzzy search**
+<p align="center">
+  <img src="./docs/preview-editor.png" alt="lazyssh 5-tab host editor with contextual help panel" width="880" />
+</p>
 
-<img src="./docs/search.png" alt="Fuzzy host search" width="880" />
+### SCP Command Builder
+Press `P` on any host (even in read-only mode) to generate safe, copy-ready `scp` commands with `-F` root config awareness and optional `-O` legacy mode.
 
-**Tabbed host editor**
-
-<img src="./docs/add server.png" alt="Tabbed host editor" width="880" />
-
-**SSH connection**
-
-<img src="./docs/ssh.png" alt="SSH connection" width="880" />
-
-</details>
+<p align="center">
+  <img src="./docs/preview-scp.png" alt="lazyssh interactive SCP command helper" width="760" />
+</p>
 
 ---
 
 ## Installation
 
-### Option 1: mise (Recommended)
+### mise (Recommended)
 
 ```bash
 mise use -g github:urzeye/lazyssh@latest
@@ -88,20 +99,20 @@ lazyssh --version
 Pin a specific release:
 
 ```bash
-mise use -g github:urzeye/lazyssh@v2026.11.18
+mise use -g github:urzeye/lazyssh@v2026.12.7
 ```
 
-### Option 2: Pre-compiled Binaries
+### Pre-compiled Binaries
 
-Download an archive from [GitHub Releases](https://github.com/urzeye/lazyssh/releases) and place the `lazyssh` binary in your `PATH`:
+Download an archive from [GitHub Releases](https://github.com/urzeye/lazyssh/releases) and place `lazyssh` (`lazyssh.exe` on Windows) in your `PATH`:
 
 | OS | Architectures | Format |
 |---|---|---|
-| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz` |
 | macOS | `arm64`, `x86_64` (amd64) | `.tar.gz` |
+| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz` |
 | Windows | `x86_64` (amd64), `arm64`, `i386` | `.zip` |
 
-### Option 3: Build from Source
+### Build from Source
 
 Requires Go 1.24.6+.
 
@@ -109,11 +120,8 @@ Requires Go 1.24.6+.
 git clone https://github.com/urzeye/lazyssh.git
 cd lazyssh
 
-# Build ./bin/lazyssh
-make build
-
-# Or install to GOBIN
-make install
+make build     # builds ./bin/lazyssh
+make install   # installs into GOBIN
 ```
 
 ---
@@ -121,21 +129,21 @@ make install
 ## CLI Usage
 
 ```bash
-# Open the TUI (default config: ~/.ssh/config)
+# Launch interactive TUI (default config: ~/.ssh/config)
 lazyssh
 
-# Start with an initial fuzzy filter
+# Start pre-filtered with focus on the server list
 lazyssh prod
 lazyssh --filter dev
 
-# Connect directly to an exact configured alias (bypasses TUI, preserves SSH exit code)
-lazyssh -c production-server
+# Connect directly to an exact alias (bypasses TUI, preserves SSH exit code)
+lazyssh -c api-prod-01
 
-# Exit lazyssh automatically after the SSH/SFTP session finishes
+# Exit automatically after the SSH or SFTP session finishes
 lazyssh --exit-after-session
 
-# Use a custom SSH config file
-lazyssh --sshconfig ~/.ssh/work_config -c bastion
+# Use a custom root config file
+lazyssh --sshconfig ~/.ssh/work_config -c bastion-eu
 
 # Read-only mode (disables config and tag edits)
 lazyssh --ssh-config-readonly
@@ -146,20 +154,20 @@ LAZYSSH_SSH_CONFIG_READONLY=1 lazyssh
 
 | Flag | Env / Default | Description |
 |---|---|---|
-| `[filter]` / `-f, --filter` | `""` | Start the TUI with an initial fuzzy filter and focus on the filtered server list (cannot combine with `--connect`) |
+| `[filter]` / `-f, --filter` | `""` | Start with an initial fuzzy filter and focus the filtered list (mutually exclusive with `--connect`) |
 | `-c, --connect` | `""` | Connect directly to an exact host alias (including secondary aliases) without opening the TUI |
 | `--exit-after-session` | `false` | Exit after the selected SSH or SFTP session finishes |
-| `--sshconfig` | `~/.ssh/config` | Root SSH config file to read and pass to `ssh`/`sftp`/`scp` via `-F` |
+| `--sshconfig` | `~/.ssh/config` | Root SSH config file read by lazyssh and passed to `ssh`/`sftp`/`scp` via `-F` |
 | `--managed-mode` | `false` | Read from root config, write mutations only to the managed config file |
-| `--managed-sshconfig` | `~/.ssh/config.local` | Path to the writable managed config file (setting this implicitly enables managed mode) |
-| `--ssh-config-readonly` | `LAZYSSH_SSH_CONFIG_READONLY` | Disable all SSH config and tag edits (browsing, connect, SCP, SFTP, forwarding, ping, and pinning remain available) |
+| `--managed-sshconfig` | `~/.ssh/config.local` | Writable managed config path (setting this implicitly enables managed mode) |
+| `--ssh-config-readonly` | `LAZYSSH_SSH_CONFIG_READONLY` | Disable config and tag mutations while keeping connect, SFTP, SCP, forwarding, ping, and pinning |
 | `-v, --version` | — | Print version and commit hash |
 
 ---
 
 ## Managed Mode (Dotfiles Workflow)
 
-If `~/.ssh/config` is tracked in a dotfiles repo, keep it clean by including a local writable file before your shared defaults:
+Keep your Git-tracked `~/.ssh/config` untouched by including a local writable file ahead of shared defaults:
 
 ```sshconfig
 # ~/.ssh/config (tracked in dotfiles)
@@ -173,9 +181,7 @@ Host *
 ```
 
 > [!TIP]
-> Place `Include ~/.ssh/config.local` **before** any `Host *` default blocks you want local hosts to override, and **outside** specific `Host <name>` blocks (OpenSSH treats an `Include` inside a `Host` block as conditional on that host).
-
-Run lazyssh in managed mode:
+> Place `Include ~/.ssh/config.local` **before** any `Host *` defaults you want local hosts to override, and **outside** specific `Host <name>` blocks (OpenSSH treats an `Include` inside a `Host` block as conditional on that host).
 
 ```bash
 lazyssh \
@@ -184,83 +190,57 @@ lazyssh \
   --managed-sshconfig ~/.ssh/config.local
 ```
 
-In this mode:
-- Your managed file (e.g. `~/.ssh/config.local`) must already be included by the root config (via direct `Include` or a matching glob); otherwise adding a host is blocked with an actionable `Include` setup message.
-- All hosts across the root file and all `Include` files are listed with their effective inherited values.
-- Only single-block hosts whose first definition is in `~/.ssh/config.local` are editable (`🏠`); hosts from the root config, other includes, or split across multiple blocks are read-only (`🔗`).
-- Adding, editing, or deleting hosts modifies only `~/.ssh/config.local`.
-- Connections still invoke OpenSSH with `-F ~/.ssh/config`, preserving identical behavior to running `ssh` directly.
+- **Include guard**: `~/.ssh/config.local` must already be included by the root config (direct path or matching glob); otherwise adding a host returns an actionable setup hint instead of writing an invisible entry.
+- **First-match ownership**: Only single-block hosts whose first definition lives in `~/.ssh/config.local` are editable (`🏠`); hosts defined in the root file, other includes, or split across multiple blocks remain read-only (`🔗`).
+- **Isolated writes, identical connections**: All mutations write solely to `~/.ssh/config.local`, while connections always invoke OpenSSH with `-F ~/.ssh/config`.
 
 ---
 
 ## Import, SCP & SFTP Notes
 
-- **Paste SSH command (`v`)**: Parses the clipboard locally without executing shell expansions or commands. Supports common OpenSSH flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-S`, `-M`, `-g`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs. Explicitly rejects unsupported flags (including `-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands have literal `%` signs escaped so OpenSSH does not expand them as config tokens; `-o RemoteCommand=...` keeps template tokens as-is.
-- **SCP command helper (`P`)**: Generates a ready-to-copy `scp -F <config> [-r] -- <src> <dst>` command preserving the selected alias and root `-F` config path; it does not start a transfer automatically. Includes an optional `Legacy SCP (-O)` toggle for older servers without SFTP (automatically escaping remote whitespace/shell metacharacters while keeping leading `~`/`~/` expandable on the server). Local `~` expands locally (preserving trailing slashes) while remote `~` is kept for the server; on Windows, the preview notes PowerShell quoting when `$` or `` ` `` appears. Available in read-only mode.
-- **System SFTP (`F`)**: Runs `sftp -F <config> -- <alias>` and returns to lazyssh when finished. Available in read-only mode.
+- **Paste SSH command (`v`)**: Pure local lexical parsing—never executes shell commands or expansions. Supports common flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-S`, `-M`, `-g`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs, while rejecting unsupported flags (`-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands escape literal `%` automatically; `-o RemoteCommand=...` preserves OpenSSH tokens.
+- **SCP command helper (`P`)**: Generates a copy-ready `scp -F <config> [-r] -- <src> <dst>` command without launching a transfer. Optional `Legacy SCP (-O)` escapes remote whitespace and shell metacharacters while keeping leading `~`/`~/` expandable on the server. Local `~` expands locally (preserving trailing slashes); on Windows, the preview notes PowerShell quoting when `$` or `` ` `` appears.
+- **System SFTP (`F`)**: Runs `sftp -F <config> -- <alias>` and returns to lazyssh on exit. Both `P` and `F` work in read-only mode.
 
 ---
 
 ## Keyboard Shortcuts
 
-### Navigation & Focus
-| Key | Action |
-|---|---|
-| `0` / `/` | Open and focus the search bar |
-| `Enter` *(in search bar)* | Keep filter and focus the server list (collapses bar if empty) |
-| `Esc` *(in search bar, or while filter is visible)* | Clear filter and collapse the search bar |
-| `↓` / `↑` *(in search bar)* | Focus server list (`↓` lands on the top match; `↑` moves up / wraps to last) |
-| `1` | Focus server list |
-| `2` | Focus server details panel |
-| `↑` `↓` / `j` `k` | Navigate server list, or scroll details when Details is focused |
-| `Enter` | Connect via SSH to the selected host |
-| `q` | Quit |
+### Main View
 
-### Host Management
-| Key | Action |
-|---|---|
-| `a` | Add a new host |
-| `C` | Clone selected host into a prefilled Add form |
-| `v` | Import SSH command from clipboard into Add form |
-| `e` | Edit selected host (disabled for read-only hosts) |
-| `d` | Delete selected host (with confirmation) |
-| `t` | Edit tags (writes metadata only; disabled for read-only hosts) |
-| `p` | Pin / unpin selected host |
-
-### Transfer, Forwarding & Utilities
-| Key | Action |
-|---|---|
-| `c` | Copy full `ssh` command to clipboard |
-| `h` | Copy host address (`HostName`/IP, or alias if unset) to clipboard |
-| `P` | Open SCP upload/download command helper |
-| `F` | Launch system `sftp` for selected host |
-| `f` | Open port forwarding wizard (Local / Remote / Dynamic) |
-| `x` | Stop background port forwards started by lazyssh for selected host |
-| `g` | Ping selected host (TCP connect using resolved SSH target) |
-| `r` | Refresh host list and active sessions |
-
-### View & Preferences
-| Key | Action |
-|---|---|
-| `s` | Switch sort field (`Alias` ↔ `Last SSH`) |
-| `S` | Reverse sort direction |
-| `T` | Toggle Dark / Light theme |
+| Category | Key | Action |
+|---|---|---|
+| **Navigation** | `0` / `/` | Open and focus search bar |
+| | `Enter` *(in search)* | Keep filter and focus server list (collapses if empty) |
+| | `Esc` *(in search / active filter)* | Clear filter and collapse search bar |
+| | `↓` / `↑` *(in search)* | Focus server list (`↓` lands on top match; `↑` wraps to last) |
+| | `1` / `2` | Focus Server List / Details panel |
+| | `↑` `↓` / `j` `k` | Navigate list or scroll Details when focused |
+| | `Enter` / `q` | Connect via SSH / Quit |
+| **Hosts** | `a` / `e` / `d` | Add / Edit *(writable only)* / Delete host |
+| | `C` / `v` | Clone selected host / Import SSH command from clipboard |
+| | `t` / `p` | Edit tags *(metadata only)* / Pin or unpin host |
+| **Tools** | `c` / `h` | Copy full `ssh` command / Copy host address |
+| | `F` / `P` | Open system `sftp` / Open SCP command builder |
+| | `f` / `x` | Start port forward wizard / Stop background forwards |
+| | `g` / `r` | TCP Ping host / Refresh list and active sessions |
+| **View** | `s` / `S` / `T` | Switch sort (`Alias` ↔ `Last SSH`) / Reverse sort / Toggle Dark & Light theme |
 
 ### Inside Host Editor Forms
+
 | Key | Action |
 |---|---|
 | `Ctrl+←` / `Ctrl+→` | Previous / Next tab (works everywhere in the form) |
-| `Ctrl+H` / `Ctrl+L` | Previous / Next tab (`Ctrl+H` acts as Backspace inside text inputs) |
-| `Ctrl+S` | Save host configuration |
-| `Esc` | Cancel / Return to main view |
+| `Ctrl+H` / `Ctrl+L` | Previous / Next tab (`Ctrl+H` remains Backspace inside text inputs) |
+| `Ctrl+S` / `Esc` | Save host configuration / Cancel and return |
 
 ---
 
 ## Security
 
-- **No credential storage**: lazyssh never stores or transmits private keys, passphrases, or passwords.
-- **System OpenSSH delegation**: SSH, SFTP, and port forwarding invoke the local `ssh` and `sftp` binaries directly, so `ssh-agent`, 1Password SSH Agent, and hardware keys work normally.
-- **Safe file permissions**: Config files are written atomically with `0600` permissions.
+- **No credential storage**: Never reads, stores, or transmits private keys, passphrases, or passwords.
+- **Native OpenSSH delegation**: Delegates directly to system `ssh` and `sftp`, preserving full compatibility with `ssh-agent`, 1Password SSH Agent, and hardware keys.
+- **Strict file permissions**: Atomic writes with `0600` permissions and isolated `0700` backup storage under `~/.lazyssh/backups/`.
 
 ---
 
