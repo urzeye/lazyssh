@@ -29,7 +29,6 @@ type Repository struct {
 	readConfigPath  string
 	writeConfigPath string
 	readOnly        bool
-	fileSystem      FileSystem
 	metadataManager *metadataManager
 	logger          *zap.SugaredLogger
 }
@@ -42,25 +41,19 @@ func NewRepository(logger *zap.SugaredLogger, configPath, metaDataPath string) p
 // NewRepositoryWithWritePath creates a repository that reads from a root SSH
 // config and writes mutations to a managed SSH config file.
 func NewRepositoryWithWritePath(logger *zap.SugaredLogger, readConfigPath, writeConfigPath, metaDataPath string) ports.ServerRepository {
-	return newRepositoryWithFS(logger, readConfigPath, writeConfigPath, metaDataPath, DefaultFileSystem{}, false)
+	return newRepository(logger, readConfigPath, writeConfigPath, metaDataPath, false)
 }
 
 // NewReadOnlyRepository creates a repository that can read SSH config data but
 // rejects all SSH config mutations.
 func NewReadOnlyRepository(logger *zap.SugaredLogger, configPath, metaDataPath string) ports.ServerRepository {
-	return newRepositoryWithFS(logger, configPath, configPath, metaDataPath, DefaultFileSystem{}, true)
+	return newRepository(logger, configPath, configPath, metaDataPath, true)
 }
 
-// NewRepositoryWithFS creates a new SSH config repository with a custom filesystem.
-func NewRepositoryWithFS(logger *zap.SugaredLogger, readConfigPath, writeConfigPath string, metaDataPath string, fs FileSystem) ports.ServerRepository {
-	return newRepositoryWithFS(logger, readConfigPath, writeConfigPath, metaDataPath, fs, false)
-}
-
-func newRepositoryWithFS(
+func newRepository(
 	logger *zap.SugaredLogger,
 	readConfigPath, writeConfigPath string,
 	metaDataPath string,
-	fs FileSystem,
 	readOnly bool,
 ) ports.ServerRepository {
 	if writeConfigPath == "" {
@@ -72,14 +65,12 @@ func newRepositoryWithFS(
 		readConfigPath:  readConfigPath,
 		writeConfigPath: writeConfigPath,
 		readOnly:        readOnly,
-		fileSystem:      fs,
 		metadataManager: newMetadataManager(metaDataPath, logger),
 	}
 }
 
-// ListServers returns all servers matching the query pattern.
-// Empty query returns all servers.
-func (r *Repository) ListServers(query string) ([]domain.Server, error) {
+// ListServers returns all servers from the SSH config and included files.
+func (r *Repository) ListServers() ([]domain.Server, error) {
 	servers, err := r.loadAllServers()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
@@ -93,15 +84,11 @@ func (r *Repository) ListServers(query string) ([]domain.Server, error) {
 	if r.readOnly {
 		r.markServersReadOnly(servers)
 	}
-	if query == "" {
-		return servers, nil
-	}
-
-	return r.filterServers(servers, query), nil
+	return servers, nil
 }
 
-// GetHostConfig returns the directives declared directly in a single host block
-// without merging inherited Host * or Include defaults.
+// GetHostConfig returns the directives declared directly in the host's explicit
+// block(s) within SourceFile without merging inherited Host * or Include defaults.
 func (r *Repository) GetHostConfig(server domain.Server) (domain.Server, error) {
 	sourceFile := server.SourceFile
 	if sourceFile == "" {
@@ -113,8 +100,8 @@ func (r *Repository) GetHostConfig(server domain.Server) (domain.Server, error) 
 		return domain.Server{}, fmt.Errorf("failed to load config: %w", err)
 	}
 
-	host := r.findHostByAlias(cfg, server.Alias)
-	if host == nil {
+	hosts := r.findHostsByAlias(cfg, server.Alias)
+	if len(hosts) == 0 {
 		return domain.Server{}, fmt.Errorf("server with alias '%s' not found", server.Alias)
 	}
 
@@ -124,13 +111,14 @@ func (r *Repository) GetHostConfig(server domain.Server) (domain.Server, error) 
 	}
 
 	declared := domain.Server{
-		Alias:         server.Alias,
-		Aliases:       aliases,
-		IdentityFiles: []string{},
-		SourceFile:    sourceFile,
-		Readonly:      server.Readonly || r.readOnly,
+		Alias:          server.Alias,
+		Aliases:        aliases,
+		IdentityFiles:  []string{},
+		SourceFile:     sourceFile,
+		Readonly:       server.Readonly || r.readOnly,
+		ReadonlyReason: server.ReadonlyReason,
 	}
-	r.applyHostNodes(&declared, host)
+	r.applyHostsNodes(&declared, hosts)
 
 	metadata, err := r.metadataManager.loadAll()
 	if err != nil {
@@ -146,15 +134,31 @@ func (r *Repository) AddServer(server domain.Server) error {
 		return err
 	}
 
-	if existing, found, err := r.findLoadedServerByAlias(server.Alias, nil); err != nil {
+	servers, writeTargetIncluded, err := r.loadAllServersWithState()
+	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
-	} else if found {
+	}
+
+	if !sameConfigFile(r.readConfigPath, r.writeConfigPath) && !writeTargetIncluded {
+		return fmt.Errorf(
+			"managed SSH config %s is not included by %s; add `Include %s` to %s before adding servers",
+			r.writeConfigPath,
+			r.readConfigPath,
+			normalizeIdentityFilePath(r.writeConfigPath),
+			r.readConfigPath,
+		)
+	}
+
+	if existing, found := findServerByAliasInSlice(servers, server.Alias, nil); found {
 		return r.duplicateAliasError(server.Alias, existing)
 	}
 
 	cfg, err := r.loadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
+	}
+	if r.findHostByAlias(cfg, server.Alias) != nil {
+		return fmt.Errorf("server with alias '%s' already exists in %s", server.Alias, r.writeConfigPath)
 	}
 
 	host := r.createHostFromServer(server)
@@ -174,7 +178,7 @@ func (r *Repository) UpdateServer(server domain.Server, newServer domain.Server)
 	}
 
 	if server.Readonly {
-		return fmt.Errorf("server '%s' is defined in %s and cannot be edited here", server.Alias, server.SourceFile)
+		return r.readOnlyServerError(server, "edited")
 	}
 
 	if server.Alias != newServer.Alias {
@@ -195,12 +199,22 @@ func (r *Repository) UpdateServer(server domain.Server, newServer domain.Server)
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	host := r.findHostByAlias(cfg, server.Alias)
-	if host == nil {
+	hosts := r.findHostsByAlias(cfg, server.Alias)
+	if len(hosts) == 0 {
 		return fmt.Errorf("server with alias '%s' not found", server.Alias)
 	}
+	if len(hosts) != 1 || r.hostSharesSplitAlias(cfg, hosts[0]) {
+		return fmt.Errorf("server '%s' cannot be edited here: %s", server.Alias, splitHostReadonlyReason)
+	}
+	host := hosts[0]
 
 	if server.Alias != newServer.Alias {
+		for _, existingHost := range r.findHostsByAlias(cfg, newServer.Alias) {
+			if existingHost != host {
+				return fmt.Errorf("server with alias '%s' already exists in %s", newServer.Alias, r.writeConfigPath)
+			}
+		}
+
 		newPatterns := make([]*ssh_config.Pattern, 0, len(host.Patterns))
 		seenNewAlias := false
 		for _, pattern := range host.Patterns {
@@ -225,6 +239,9 @@ func (r *Repository) UpdateServer(server domain.Server, newServer domain.Server)
 	}
 
 	r.updateHostNodes(host, newServer)
+	if server.Alias != newServer.Alias {
+		cfg.Hosts = repositionHostIfShadowed(cfg.Hosts, host, newServer.Alias)
+	}
 
 	if err := r.saveConfig(cfg); err != nil {
 		r.logger.Warnf("Failed to save config while updating server: %v", err)
@@ -241,12 +258,20 @@ func (r *Repository) DeleteServer(server domain.Server) error {
 	}
 
 	if server.Readonly {
-		return fmt.Errorf("server '%s' is defined in %s and cannot be deleted here", server.Alias, server.SourceFile)
+		return r.readOnlyServerError(server, "deleted")
 	}
 
 	cfg, err := r.loadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
+	}
+
+	hosts := r.findHostsByAlias(cfg, server.Alias)
+	if len(hosts) == 0 {
+		return fmt.Errorf("server with alias '%s' not found", server.Alias)
+	}
+	if len(hosts) != 1 || r.hostSharesSplitAlias(cfg, hosts[0]) {
+		return fmt.Errorf("server '%s' cannot be deleted here: %s", server.Alias, splitHostReadonlyReason)
 	}
 
 	var removed bool
@@ -274,9 +299,16 @@ func (r *Repository) UpdateTags(server domain.Server, tags []string) error {
 		return err
 	}
 	if server.Readonly {
-		return fmt.Errorf("server '%s' is defined in %s and cannot be edited here", server.Alias, server.SourceFile)
+		return r.readOnlyServerError(server, "edited")
 	}
 	return r.metadataManager.setTags(server.Alias, tags)
+}
+
+func (r *Repository) readOnlyServerError(server domain.Server, action string) error {
+	if server.ReadonlyReason != "" {
+		return fmt.Errorf("server '%s' cannot be %s here: %s", server.Alias, action, server.ReadonlyReason)
+	}
+	return fmt.Errorf("server '%s' is defined in %s and cannot be %s here", server.Alias, server.SourceFile, action)
 }
 
 // RecordSSH increments the SSH access count and updates the last seen timestamp for a server.

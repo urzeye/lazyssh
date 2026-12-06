@@ -71,7 +71,7 @@ Host root-server
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfigPath, managedConfigPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -182,7 +182,7 @@ Host root-server
 		t.Fatalf("managed config should contain new-server after AddServer()\n%s", string(managedAfterAdd))
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -234,4 +234,88 @@ Host root-server
 	if !bytes.Equal(rootAfterDelete, rootAfterAdd) {
 		t.Fatalf("root config should stay unchanged in managed mode\nbefore:\n%s\nafter:\n%s", string(rootAfterAdd), string(rootAfterDelete))
 	}
+}
+
+func TestManagedModeRejectsAddServerWhenWriteTargetNotIncluded(t *testing.T) {
+	t.Run("missing Include directive blocks AddServer with actionable guidance", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rootConfigPath := filepath.Join(sshDir, "config")
+		managedConfigPath := filepath.Join(sshDir, "config.local")
+		if err := os.WriteFile(rootConfigPath, []byte("Host existing\n    HostName 10.0.0.1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfigPath, managedConfigPath, filepath.Join(home, "metadata.json"))
+		err := repo.AddServer(domain.Server{Alias: "orphan", Host: "10.0.0.2"})
+		if err == nil {
+			t.Fatal("AddServer() succeeded when managed target is not included, want error")
+		}
+		if !strings.Contains(err.Error(), "Include ~/.ssh/config.local") {
+			t.Fatalf("error = %q, want Include ~/.ssh/config.local guidance", err.Error())
+		}
+		if _, statErr := os.Stat(managedConfigPath); !os.IsNotExist(statErr) {
+			t.Fatalf("managed config should not have been created on rejected AddServer: %v", statErr)
+		}
+	})
+
+	t.Run("glob Include allows first-run creation of non-existent managed file", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		sshDir := filepath.Join(home, ".ssh")
+		confDir := filepath.Join(sshDir, "conf.d")
+		if err := os.MkdirAll(confDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rootConfigPath := filepath.Join(sshDir, "config")
+		managedConfigPath := filepath.Join(confDir, "local.conf")
+		if err := os.WriteFile(rootConfigPath, []byte("Include conf.d/*.conf\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfigPath, managedConfigPath, filepath.Join(home, "metadata.json"))
+		if err := repo.AddServer(domain.Server{Alias: "fresh-managed", Host: "10.0.0.3"}); err != nil {
+			t.Fatalf("AddServer() failed with matching glob Include: %v", err)
+		}
+		servers, err := repo.ListServers()
+		if err != nil {
+			t.Fatalf("ListServers() error = %v", err)
+		}
+		if len(servers) != 1 || servers[0].Alias != "fresh-managed" || servers[0].Readonly {
+			t.Fatalf("ListServers() = %+v, want writable fresh-managed", servers)
+		}
+	})
+
+	t.Run("AddServer deduplicates against writeConfigPath even when hidden by conditional Include", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rootConfigPath := filepath.Join(sshDir, "config")
+		managedConfigPath := filepath.Join(sshDir, "config.local")
+		if err := os.WriteFile(rootConfigPath, []byte("Host prod-*\n    Include config.local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(managedConfigPath, []byte("Host hidden-box\n    HostName 10.0.0.4\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfigPath, managedConfigPath, filepath.Join(home, "metadata.json"))
+		err := repo.AddServer(domain.Server{Alias: "hidden-box", Host: "10.0.0.5"})
+		if err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("AddServer() error = %v, want duplicate alias error from writeConfigPath", err)
+		}
+	})
 }

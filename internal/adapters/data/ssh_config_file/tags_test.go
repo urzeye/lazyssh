@@ -36,7 +36,7 @@ func TestUpdateTagsOnlyWritesMetadata(t *testing.T) {
 		if err := repo.UpdateTags(server, tags); err != nil {
 			t.Fatal(err)
 		}
-		servers, err := repo.ListServers("")
+		servers, err := repo.ListServers()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,8 +51,8 @@ func TestUpdateTagsOnlyWritesMetadata(t *testing.T) {
 	if string(data) != text {
 		t.Fatalf("tag edit changed SSH config: %s", data)
 	}
-	if _, err := os.Stat(path + ".original.backup"); !os.IsNotExist(err) {
-		t.Fatalf("tag edit created SSH backup: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "backups")); !os.IsNotExist(err) {
+		t.Fatalf("tag edit created SSH backup directory: %v", err)
 	}
 }
 

@@ -16,7 +16,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -66,6 +65,8 @@ type tui struct {
 
 	activeSessionsRefreshStop chan struct{}
 	activeSessionsInProgress  atomic.Bool
+	activeSessionsPending     atomic.Bool
+	activeSessionsSeq         atomic.Uint64
 	refreshInProgress         atomic.Bool
 	stopped                   atomic.Bool
 	statusSeq                 atomic.Uint64
@@ -118,7 +119,7 @@ func (t *tui) Run() (runErr error) {
 	t.loadInitialData()
 	t.app.SetRoot(t.root, true)
 	t.startActiveSessionsRefresh()
-	defer t.stopActiveSessionsRefresh()
+	defer t.shutdown()
 	t.logger.Infow("starting TUI application", "version", t.version, "commit", t.commit)
 	if err := t.app.Run(); err != nil {
 		t.logger.Errorw("application run error", "error", err)
@@ -145,13 +146,15 @@ func (t *tui) buildComponents() *tui {
 	t.hintBar = NewHintBar()
 	t.searchBar = NewSearchBar().
 		OnSearch(t.handleSearchInput).
+		OnConfirm(t.confirmSearch).
 		OnEscape(t.hideSearchBar).
 		OnNavigate(t.handleSearchNavigate)
-	IsForwarding = t.serverService.IsForwarding
 
 	t.serverList = NewServerList().
-		OnSelectionChange(t.handleServerSelectionChange).
-		OnReturnToSearch(t.handleReturnToSearch)
+		OnSelectionChange(t.handleServerSelectionChange)
+	if t.serverService != nil {
+		t.serverList.SetIsForwarding(t.serverService.IsForwarding)
+	}
 	t.sessions = NewActiveSessions()
 	t.details = NewServerDetails()
 	t.statusBar = NewStatusBar()
@@ -210,24 +213,22 @@ func (t *tui) loadInitialData() {
 		t.showSearchBar()
 		t.searchBar.SetText(t.options.InitialFilter)
 	} else {
-		t.loadServerList("")
+		t.loadServerList()
 	}
 	go t.refreshActiveSessionsFromBackground()
 }
 
-func (t *tui) loadServerList(query string) {
-	servers, err := t.serverService.ListServers(query)
+func (t *tui) loadServerList() {
+	servers, err := t.serverService.ListServers("")
 	if err != nil {
 		if t.logger != nil {
-			t.logger.Errorw("failed to load servers", "query", query, "error", err)
+			t.logger.Errorw("failed to load servers", "error", err)
 		}
 		t.updateListTitle()
 		t.showStatusTempColor("Failed to load SSH config: "+err.Error(), CurrentTheme.Error)
 		return
 	}
-	if strings.TrimSpace(query) == "" {
-		sortServersForUI(servers, t.sortMode)
-	}
+	sortServersForUI(servers, t.sortMode)
 	t.updateListTitle()
 	t.serverList.UpdateServers(servers)
 }
@@ -255,7 +256,7 @@ func (t *tui) startActiveSessionsRefresh() {
 	}()
 }
 
-func (t *tui) stopActiveSessionsRefresh() {
+func (t *tui) shutdown() {
 	t.stopped.Store(true)
 	if t.activeSessionsRefreshStop == nil {
 		return
@@ -264,29 +265,53 @@ func (t *tui) stopActiveSessionsRefresh() {
 	t.activeSessionsRefreshStop = nil
 }
 
+func (t *tui) queueUI(fn func()) {
+	if t.app == nil || t.stopped.Load() {
+		return
+	}
+	t.app.QueueUpdateDraw(func() {
+		if t.stopped.Load() {
+			return
+		}
+		fn()
+	})
+}
+
 func (t *tui) refreshActiveSessionsFromBackground() {
 	if t.app == nil || t.serverService == nil || t.stopped.Load() {
 		return
 	}
 	if !t.activeSessionsInProgress.CompareAndSwap(false, true) {
-		return
+		t.activeSessionsPending.Store(true)
+		if !t.activeSessionsInProgress.CompareAndSwap(false, true) {
+			return
+		}
+		t.activeSessionsPending.Store(false)
 	}
-	defer t.activeSessionsInProgress.Store(false)
 
+	seq := t.activeSessionsSeq.Add(1)
 	sessions, err := t.serverService.ListActiveSessions()
-	if t.stopped.Load() {
-		return
+
+	// Release before QueueUpdateDraw so a blocked UI loop never holds the refresh lock.
+	t.activeSessionsInProgress.Store(false)
+	if t.activeSessionsPending.Swap(false) {
+		go t.refreshActiveSessionsFromBackground()
 	}
 
-	t.app.QueueUpdateDraw(func() {
-		if t.stopped.Load() || t.sessions == nil {
+	t.queueUI(func() {
+		if seq < t.activeSessionsSeq.Load() {
 			return
 		}
-		if err != nil {
-			t.sessions.SetText(colorText(CurrentTheme.Error, "Failed to load active sessions"))
-			return
+		if t.sessions != nil {
+			if err != nil {
+				t.sessions.SetText(colorText(CurrentTheme.Error, "Failed to load active sessions"))
+			} else {
+				t.sessions.SetSessions(sessions)
+			}
 		}
-		t.sessions.SetSessions(sessions)
+		if t.serverList != nil {
+			t.serverList.SyncForwardingIndicators()
+		}
 	})
 }
 
@@ -323,6 +348,7 @@ func (t *tui) rebuildMainUI() {
 	if t.app != nil {
 		t.app.SetRoot(t.root, true)
 	}
+	t.restoreFocus(state)
 }
 
 func (t *tui) captureMainUIState() mainUIState {
@@ -342,13 +368,12 @@ func (t *tui) captureMainUIState() mainUIState {
 	state.searchVisible = t.searchVisible
 
 	if t.app != nil {
-		focus := t.app.GetFocus()
 		switch {
 		case t.searchBar != nil && t.searchBar.HasFocus():
 			state.focus = focusSearch
-		case t.isServerListFocused():
+		case t.serverList != nil && t.serverList.HasFocus():
 			state.focus = focusServerList
-		case focus == t.details:
+		case t.details != nil && t.details.HasFocus():
 			state.focus = focusDetails
 		}
 	}
@@ -357,19 +382,19 @@ func (t *tui) captureMainUIState() mainUIState {
 }
 
 func (t *tui) restoreMainUIState(state mainUIState) {
+	t.updateListTitle()
 	if state.searchVisible {
 		t.showSearchBar()
 	}
 	if t.searchBar != nil && state.query != "" {
 		t.searchBar.SetText(state.query)
+	} else {
+		t.loadServerList()
 	}
-
-	t.loadServerList(state.query)
 	if t.sessions != nil {
 		t.sessions.SetSessions(state.sessions)
 	}
 	t.restoreSelectedServer(state)
-	t.restoreFocus(state)
 }
 
 func (t *tui) restoreSelectedServer(state mainUIState) {

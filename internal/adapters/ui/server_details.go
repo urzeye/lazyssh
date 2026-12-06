@@ -68,6 +68,9 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 	editableText := sshYes
 	if server.Readonly {
 		editableText = "no (read-only)"
+		if server.ReadonlyReason != "" {
+			editableText = fmt.Sprintf("no (read-only: %s)", server.ReadonlyReason)
+		}
 	}
 	serverKey := strings.Join(server.IdentityFiles, ", ")
 
@@ -94,8 +97,8 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 	valueColor := CurrentTheme.AliasText
 
 	text := fmt.Sprintf(
-		"[::b]%s[-]\n\n"+
-			"[::b]Basic Settings:[-]\n"+
+		"[::b]%s[-:-:-]\n\n"+
+			"[::b]Basic Settings:[-:-:-]\n"+
 			"  Host: [%s]%s[-]\n"+
 			"  User: [%s]%s[-]\n"+
 			"  Port: [%s]%s[-]\n"+
@@ -215,7 +218,7 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 				{"PermitLocalCommand", server.PermitLocalCommand},
 				{"EscapeChar", server.EscapeChar},
 				{"SendEnv", strings.Join(server.SendEnv, ", ")},
-				{"SetEnv", strings.Join(server.SetEnv, ", ")},
+				{"SetEnv", formatSetEnvList(server.SetEnv)},
 			},
 		},
 		{
@@ -228,7 +231,7 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 
 	// Build advanced settings text without group labels for cleaner display
 	hasAdvanced := false
-	advancedText := "\n[::b]Advanced Settings:[-]\n"
+	advancedText := "\n[::b]Advanced Settings:[-:-:-]\n"
 
 	for _, group := range groups {
 		for _, field := range group.fields {
@@ -265,7 +268,7 @@ func (sd *ServerDetails) UpdateServer(server domain.Server) {
 		commands = append(commands, "e: Edit entry", "t: Edit tags", "d: Delete entry")
 	}
 
-	text += "\n[::b]Commands:[-]\n  " + strings.Join(commands, "\n  ")
+	text += "\n[::b]Commands:[-:-:-]\n  " + strings.Join(commands, "\n  ")
 
 	sd.TextView.SetText(text)
 }

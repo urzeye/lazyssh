@@ -60,7 +60,7 @@ Host root-server
 		t.Fatalf("IsReadOnly() = false, want true")
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -92,7 +92,7 @@ func TestReadOnlyRepositoryRejectsSSHConfigMutations(t *testing.T) {
 	}
 
 	repo := NewReadOnlyRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

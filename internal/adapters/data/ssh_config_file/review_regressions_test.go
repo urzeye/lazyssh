@@ -69,7 +69,7 @@ Host *
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfig, localConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -110,7 +110,7 @@ func TestIncludePrecedenceMatchesOpenSSHOrder(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ Host db
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -182,7 +182,7 @@ Host *
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestManagedModeSymlinkedWritableTargetIsEditable(t *testing.T) {
 	}
 
 	repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfig, linkManaged, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestRecordSSHNormalizesSecondaryAliasAndRenameDeduplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ Host bar
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -366,7 +366,7 @@ Match host *.internal
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("ListServers() = %+v, %v", servers, err)
 	}
@@ -451,7 +451,7 @@ Host foo-*
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -482,69 +482,122 @@ Host foo-*
 	}
 }
 
-func TestWritableDuplicateAliasTakesPrecedenceOverEarlierReadOnlyInclude(t *testing.T) {
-	dir := t.TempDir()
-	rootConfig := filepath.Join(dir, "config")
-	childConfig := filepath.Join(dir, "child.conf")
+func TestDuplicateAliasFollowsOpenSSHFirstMatchOwnership(t *testing.T) {
+	t.Run("earlier read-only include keeps ownership", func(t *testing.T) {
+		dir := t.TempDir()
+		rootConfig := filepath.Join(dir, "config")
+		childConfig := filepath.Join(dir, "child.conf")
 
-	childText := `Host app-ro app
+		childText := `Host app-ro app
     HostName 10.50.0.1
 `
-	rootText := `Include ` + filepath.ToSlash(childConfig) + `
+		rootText := `Include ` + filepath.ToSlash(childConfig) + `
 
 Host app
     User root-override
 `
-	if err := os.WriteFile(childConfig, []byte(childText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rootConfig, []byte(rootText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
-	if err != nil {
-		t.Fatalf("ListServers() error = %v", err)
-	}
-	if len(servers) != 2 {
-		t.Fatalf("expected app-ro (readonly) and app (writable), got %+v", servers)
-	}
-
-	byAlias := make(map[string]domain.Server, len(servers))
-	for _, s := range servers {
-		byAlias[s.Alias] = s
-	}
-
-	ro, ok := byAlias["app-ro"]
-	if !ok || !ro.Readonly || ro.SourceFile != childConfig || ro.Host != "10.50.0.1" {
-		t.Fatalf("app-ro = %+v, want readonly server from child config", ro)
-	}
-
-	rw, ok := byAlias["app"]
-	if !ok || rw.Readonly || rw.SourceFile != rootConfig || rw.Host != "10.50.0.1" || rw.User != "root-override" {
-		t.Fatalf("app = %+v, want writable server with merged effective options", rw)
-	}
-
-	updated := rw
-	updated.User = "deploy"
-	if err := repo.UpdateServer(rw, updated); err != nil {
-		t.Fatalf("UpdateServer() on writable duplicate alias failed: %v", err)
-	}
-
-	after, err := repo.ListServers("")
-	if err != nil {
-		t.Fatalf("ListServers() after update error = %v", err)
-	}
-	var updatedApp domain.Server
-	for _, s := range after {
-		if s.Alias == "app" {
-			updatedApp = s
+		if err := os.WriteFile(childConfig, []byte(childText), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if updatedApp.User != "deploy" || updatedApp.Host != "10.50.0.1" || updatedApp.Readonly {
-		t.Fatalf("updated app = %+v, want User=deploy Host=10.50.0.1 Readonly=false", updatedApp)
-	}
+		if err := os.WriteFile(rootConfig, []byte(rootText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
+		servers, err := repo.ListServers()
+		if err != nil {
+			t.Fatalf("ListServers() error = %v", err)
+		}
+		if len(servers) != 2 {
+			t.Fatalf("expected app-ro and app expanded separately, got %+v", servers)
+		}
+
+		byAlias := make(map[string]domain.Server, len(servers))
+		for _, s := range servers {
+			byAlias[s.Alias] = s
+		}
+
+		ro, ok := byAlias["app-ro"]
+		if !ok || !ro.Readonly || ro.SourceFile != childConfig || ro.Host != "10.50.0.1" {
+			t.Fatalf("app-ro = %+v, want readonly server from child config", ro)
+		}
+
+		app, ok := byAlias["app"]
+		if !ok || !app.Readonly || app.SourceFile != childConfig || app.Host != "10.50.0.1" || app.User != "root-override" {
+			t.Fatalf("app = %+v, want readonly first-match server from child config with merged effective options", app)
+		}
+		if app.ReadonlyReason != splitHostReadonlyReason {
+			t.Fatalf("app.ReadonlyReason = %q, want %q", app.ReadonlyReason, splitHostReadonlyReason)
+		}
+
+		updated := app
+		updated.User = "deploy"
+		if err := repo.UpdateServer(app, updated); err == nil {
+			t.Fatalf("UpdateServer() on earlier read-only duplicate alias succeeded, want error")
+		}
+		if err := repo.DeleteServer(app); err == nil {
+			t.Fatalf("DeleteServer() on earlier read-only duplicate alias succeeded, want error")
+		}
+	})
+
+	t.Run("earlier writable host remains writable ahead of later read-only include", func(t *testing.T) {
+		dir := t.TempDir()
+		rootConfig := filepath.Join(dir, "config")
+		managedConfig := filepath.Join(dir, "config.local")
+		childConfig := filepath.Join(dir, "child.conf")
+
+		rootText := "Include " + filepath.ToSlash(managedConfig) + "\nInclude " + filepath.ToSlash(childConfig) + "\n"
+		managedText := `Host app
+    HostName 10.60.0.1
+    User local-user
+`
+		childText := `Host app
+    HostName 10.60.0.99
+    User child-user
+    Port 2222
+`
+		for path, content := range map[string]string{
+			rootConfig:    rootText,
+			managedConfig: managedText,
+			childConfig:   childText,
+		} {
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		repo := NewRepositoryWithWritePath(zap.NewNop().Sugar(), rootConfig, managedConfig, filepath.Join(dir, "meta.json"))
+		servers, err := repo.ListServers()
+		if err != nil {
+			t.Fatalf("ListServers() error = %v", err)
+		}
+		if len(servers) != 1 {
+			t.Fatalf("len(servers) = %d, want 1: %+v", len(servers), servers)
+		}
+
+		app := servers[0]
+		if app.Readonly || app.SourceFile != managedConfig || app.Host != "10.60.0.1" || app.User != "local-user" || app.Port != 2222 {
+			t.Fatalf("app = %+v, want writable managed server overriding child include", app)
+		}
+
+		declared, err := repo.GetHostConfig(app)
+		if err != nil {
+			t.Fatalf("GetHostConfig() error = %v", err)
+		}
+		updated := declared
+		updated.User = "deploy"
+		if err := repo.UpdateServer(declared, updated); err != nil {
+			t.Fatalf("UpdateServer() on earlier writable host failed: %v", err)
+		}
+
+		after, err := repo.ListServers()
+		if err != nil {
+			t.Fatalf("ListServers() after update error = %v", err)
+		}
+		if len(after) != 1 || after[0].User != "deploy" || after[0].Host != "10.60.0.1" || after[0].Port != 2222 || after[0].Readonly {
+			t.Fatalf("after update = %+v, want User=deploy Host=10.60.0.1 Port=2222 Readonly=false", after)
+		}
+	})
 }
 
 func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
@@ -571,7 +624,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 		}
 
 		repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-		servers, err := repo.ListServers("")
+		servers, err := repo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() error = %v", err)
 		}
@@ -603,7 +656,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 		}
 
 		repo := NewRepository(zap.NewNop().Sugar(), cfgA, filepath.Join(dir, "meta.json"))
-		servers, err := repo.ListServers("")
+		servers, err := repo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() on cyclic include failed: %v", err)
 		}
@@ -627,7 +680,7 @@ func TestIncludeGlobSkipsSubdirectoriesCyclesAndDeepChains(t *testing.T) {
 			}
 		}
 		deepRepo := NewRepository(zap.NewNop().Sugar(), filepath.Join(deepDir, "level0.conf"), filepath.Join(deepDir, "meta.json"))
-		deepServers, err := deepRepo.ListServers("")
+		deepServers, err := deepRepo.ListServers()
 		if err != nil {
 			t.Fatalf("ListServers() on 7-level include failed: %v", err)
 		}
@@ -663,7 +716,7 @@ func TestNestedRelativeIncludesResolveFromRootConfigDir(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -697,7 +750,7 @@ func TestUpdateHostInsertsOptionsBeforeHostScopedInclude(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), rootConfig, filepath.Join(dir, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("ListServers() = %+v, %v", servers, err)
 	}
@@ -768,7 +821,7 @@ Host *
 		t.Fatal(err)
 	}
 
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -892,7 +945,7 @@ func TestRelativeIncludeOutsideUserSSHMatchesOpenSSH(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), customConfig, filepath.Join(home, "meta.json"))
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

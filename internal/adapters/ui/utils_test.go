@@ -15,6 +15,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -176,18 +178,24 @@ func TestFormatServerLine_ShowsOriginIcon(t *testing.T) {
 	mainLine, _ := formatServerLine(domain.Server{
 		Alias: "main",
 		Host:  "main.example.com",
-	}, 4)
+	}, 4, false)
 	if !strings.Contains(mainLine, "🏠") {
 		t.Fatalf("main config server line should contain house icon, got %q", mainLine)
+	}
+	if strings.Contains(mainLine, "Ⓕ") {
+		t.Fatalf("non-forwarding server line should not contain forwarding icon, got %q", mainLine)
 	}
 
 	includedLine, _ := formatServerLine(domain.Server{
 		Alias:    "included",
 		Host:     "10.0.0.1",
 		Readonly: true,
-	}, 8)
+	}, 8, true)
 	if !strings.Contains(includedLine, "🔗") {
 		t.Fatalf("included config server line should contain link icon, got %q", includedLine)
+	}
+	if !strings.Contains(includedLine, "Ⓕ") {
+		t.Fatalf("forwarding server line should contain forwarding icon, got %q", includedLine)
 	}
 }
 
@@ -239,5 +247,64 @@ func TestBuildSSHCommand_PreservesForwardX11TrustedNo(t *testing.T) {
 	}
 	if strings.Contains(cmd, " -Y ") {
 		t.Fatalf("BuildSSHCommand() should not emit -Y when ForwardX11Trusted=no: %q", cmd)
+	}
+}
+
+func TestBuildSSHCommand_ForwardAgentSocketUserHostAndRemoteCommand(t *testing.T) {
+	cmd := BuildSSHCommand(domain.Server{
+		Alias:         "corp",
+		Host:          "10.0.0.10",
+		User:          `DOMAIN\alice`,
+		ForwardAgent:  "/tmp/my agent.sock",
+		RemoteCommand: "htop",
+	})
+
+	wantAgent := "-o " + shellQuote("ForwardAgent=/tmp/my agent.sock")
+	if !strings.Contains(cmd, wantAgent) {
+		t.Fatalf("ForwardAgent socket path lost or unquoted: %s", cmd)
+	}
+	if !strings.Contains(cmd, "-o RemoteCommand=htop") || strings.Contains(cmd, "'RemoteCommand=htop'") {
+		t.Fatalf("simple RemoteCommand should not be over-quoted: %s", cmd)
+	}
+	wantTarget := shellQuote(`DOMAIN\alice@10.0.0.10`)
+	if !strings.Contains(cmd, wantTarget) {
+		t.Fatalf("userHost with backslash not quoted: %s", cmd)
+	}
+
+	plainAgent := BuildSSHCommand(domain.Server{
+		Alias:        "agent",
+		Host:         "10.0.0.11",
+		ForwardAgent: "~/.ssh/agent.sock",
+	})
+	if !strings.Contains(plainAgent, "-o ForwardAgent=~/.ssh/agent.sock") {
+		t.Fatalf("ForwardAgent unquoted path lost: %s", plainAgent)
+	}
+}
+
+func TestGetAvailableKnownHostsFiles_NoDuplicates(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"known_hosts", "known_hosts_work"} {
+		if err := os.WriteFile(filepath.Join(sshDir, name), []byte("# test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files := GetAvailableKnownHostsFiles()
+	seen := make(map[string]int)
+	for _, f := range files {
+		seen[f]++
+		if seen[f] > 1 {
+			t.Fatalf("duplicate known_hosts entry %q in %v", f, files)
+		}
+	}
+	if seen["~/.ssh/known_hosts"] != 1 || seen["~/.ssh/known_hosts_work"] != 1 {
+		t.Fatalf("missing expected known_hosts entries in %v", files)
 	}
 }

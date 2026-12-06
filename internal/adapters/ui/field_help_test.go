@@ -85,57 +85,6 @@ func TestGetFieldHelp(t *testing.T) {
 	}
 }
 
-func TestGetFieldsByCategory(t *testing.T) {
-	tests := []struct {
-		name     string
-		category string
-		minCount int // Minimum expected fields in category
-	}{
-		{"Basic category", "Basic", 5},
-		{"Connection category", "Connection", 5},
-		{"Forwarding category", "Forwarding", 4},
-		{"Authentication category", "Authentication", 5},
-		{"Security category", "Security", 5},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fields := GetFieldsByCategory(tt.category)
-			if len(fields) < tt.minCount {
-				t.Errorf("GetFieldsByCategory(%s) returned %d fields, want at least %d",
-					tt.category, len(fields), tt.minCount)
-			}
-		})
-	}
-}
-
-func TestGetAllCategories(t *testing.T) {
-	categories := GetAllCategories()
-
-	// Check we have at least the main categories
-	expectedCategories := []string{
-		"Basic", "Connection", "Forwarding", "Authentication", "Security",
-	}
-
-	for _, expected := range expectedCategories {
-		found := false
-		for _, cat := range categories {
-			if cat == expected {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("GetAllCategories() missing expected category: %s", expected)
-		}
-	}
-
-	if len(categories) < len(expectedCategories) {
-		t.Errorf("GetAllCategories() returned %d categories, want at least %d",
-			len(categories), len(expectedCategories))
-	}
-}
-
 func TestHelpContent(t *testing.T) {
 	// Test that critical fields have comprehensive help
 	criticalFields := []string{

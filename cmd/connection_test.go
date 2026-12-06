@@ -25,7 +25,6 @@ import (
 
 	"github.com/urzeye/lazyssh/internal/core/domain"
 	"github.com/urzeye/lazyssh/internal/core/ports"
-	"go.uber.org/zap"
 )
 
 type directService struct {
@@ -60,7 +59,7 @@ func TestCLIRejectsConflictingSelection(t *testing.T) {
 		{"--connect", "prod", "--filter", "prod"},
 		{"--connect="},
 	} {
-		cmd := newRootCommand(zap.NewNop().Sugar(), t.TempDir())
+		cmd := newRootCommand()
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil {
 			t.Errorf("accepted %v", args)

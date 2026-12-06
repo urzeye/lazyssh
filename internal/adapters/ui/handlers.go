@@ -48,7 +48,7 @@ func (t *tui) handleGlobalKeys(event *tcell.EventKey) *tcell.EventKey {
 	}
 
 	switch event.Rune() {
-	case '0':
+	case '0', '/':
 		t.handleSearchFocus()
 		return nil
 	case '1':
@@ -59,9 +59,6 @@ func (t *tui) handleGlobalKeys(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	case 'q':
 		t.handleQuit()
-		return nil
-	case '/':
-		t.handleSearchFocus()
 		return nil
 	case 'a':
 		t.handleServerAdd()
@@ -123,6 +120,14 @@ func (t *tui) handleGlobalKeys(event *tcell.EventKey) *tcell.EventKey {
 	case 'k':
 		t.handleNavigateUp()
 		return nil
+	}
+
+	if event.Key() == tcell.KeyEscape {
+		if t.searchVisible {
+			t.hideSearchBar()
+			return nil
+		}
+		return event
 	}
 
 	if event.Key() == tcell.KeyEnter {
@@ -196,10 +201,20 @@ func (t *tui) handleCopyHost() {
 	}
 }
 
+func readonlyNotice(server domain.Server) string {
+	if server.ReadonlyReason != "" {
+		return fmt.Sprintf("Read-only: %s (%s)", server.Alias, server.ReadonlyReason)
+	}
+	if server.SourceFile != "" {
+		return fmt.Sprintf("Read-only: %s is managed in %s", server.Alias, server.SourceFile)
+	}
+	return fmt.Sprintf("Read-only: %s cannot be edited", server.Alias)
+}
+
 func (t *tui) handleTagsEdit() {
 	if server, ok := t.serverList.GetSelectedServer(); ok {
 		if server.Readonly {
-			t.showStatusTempColor(fmt.Sprintf("Read-only: %s is managed in %s", server.Alias, server.SourceFile), CurrentTheme.Warning)
+			t.showStatusTempColor(readonlyNotice(server), CurrentTheme.Warning)
 			return
 		}
 		t.showEditTagsForm(server)
@@ -207,7 +222,7 @@ func (t *tui) handleTagsEdit() {
 }
 
 func (t *tui) handleNavigateDown() {
-	if t.isServerListFocused() {
+	if t.serverList != nil && t.serverList.HasFocus() {
 		itemCount := t.serverList.GetItemCount()
 		if itemCount == 0 {
 			return
@@ -220,14 +235,14 @@ func (t *tui) handleNavigateDown() {
 		}
 		return
 	}
-	if t.app != nil && t.details != nil && t.app.GetFocus() == t.details {
+	if t.details != nil && t.details.HasFocus() {
 		row, col := t.details.GetScrollOffset()
 		t.details.ScrollTo(row+1, col)
 	}
 }
 
 func (t *tui) handleNavigateUp() {
-	if t.isServerListFocused() {
+	if t.serverList != nil && t.serverList.HasFocus() {
 		itemCount := t.serverList.GetItemCount()
 		if itemCount == 0 {
 			return
@@ -240,7 +255,7 @@ func (t *tui) handleNavigateUp() {
 		}
 		return
 	}
-	if t.app != nil && t.details != nil && t.app.GetFocus() == t.details {
+	if t.details != nil && t.details.HasFocus() {
 		row, col := t.details.GetScrollOffset()
 		if row > 0 {
 			t.details.ScrollTo(row-1, col)
@@ -267,14 +282,6 @@ func (t *tui) handleSearchInput(query string) {
 	}
 }
 
-func (t *tui) isServerListFocused() bool {
-	if t == nil || t.app == nil || t.serverList == nil {
-		return false
-	}
-	focus := t.app.GetFocus()
-	return focus == t.serverList || focus == t.serverList.List
-}
-
 func (t *tui) handleSearchFocus() {
 	if t.app != nil && t.searchBar != nil {
 		if !t.searchVisible {
@@ -298,38 +305,40 @@ func (t *tui) handleDetailsFocus() {
 }
 
 func (t *tui) handleSearchNavigate(direction int) {
-	if t.serverList != nil {
+	if t.serverList == nil {
+		return
+	}
+	if t.app != nil {
 		t.app.SetFocus(t.serverList)
+	}
 
+	itemCount := t.serverList.GetItemCount()
+	if itemCount == 0 {
+		return
+	}
+
+	if direction < 0 {
 		currentIdx := t.serverList.GetCurrentItem()
-		itemCount := t.serverList.GetItemCount()
-
-		if itemCount == 0 {
-			return
-		}
-
-		if direction > 0 {
-			if currentIdx < itemCount-1 {
-				t.serverList.SetCurrentItem(currentIdx + 1)
-			} else {
-				t.serverList.SetCurrentItem(0)
-			}
+		if currentIdx > 0 {
+			t.serverList.SetCurrentItem(currentIdx - 1)
 		} else {
-			if currentIdx > 0 {
-				t.serverList.SetCurrentItem(currentIdx - 1)
-			} else {
-				t.serverList.SetCurrentItem(itemCount - 1)
-			}
+			t.serverList.SetCurrentItem(itemCount - 1)
 		}
+	}
 
-		if server, ok := t.serverList.GetSelectedServer(); ok {
-			t.details.UpdateServer(server)
-		}
+	if server, ok := t.serverList.GetSelectedServer(); ok && t.details != nil {
+		t.details.UpdateServer(server)
 	}
 }
 
-func (t *tui) handleReturnToSearch() {
-	t.handleSearchFocus()
+func (t *tui) confirmSearch() {
+	if t.searchBar == nil || strings.TrimSpace(t.searchBar.GetText()) == "" {
+		t.hideSearchBar()
+		return
+	}
+	if t.app != nil && t.serverList != nil {
+		t.app.SetFocus(t.serverList)
+	}
 }
 
 func (t *tui) handleServerConnect() {
@@ -470,16 +479,39 @@ func (t *tui) handlePasteSSH() {
 	t.showAddServerForm(&server)
 }
 
+func showAppErrorModal(app *tview.Application, text, button string, onDone func()) {
+	if app == nil {
+		return
+	}
+	modal := tview.NewModal().
+		SetText(tview.Escape(text)).
+		AddButtons([]string{button}).
+		SetDoneFunc(func(_ int, _ string) {
+			if onDone != nil {
+				onDone()
+			}
+		})
+	app.SetRoot(modal, true)
+}
+
+func (t *tui) showErrorModal(text string, returnTo tview.Primitive) {
+	showAppErrorModal(t.app, text, "Close", func() {
+		if returnTo != nil {
+			t.app.SetRoot(returnTo, true)
+			return
+		}
+		t.returnToMain()
+	})
+}
+
 func (t *tui) showActionError(action string, err error) {
-	modal := tview.NewModal().SetText(tview.Escape(fmt.Sprintf("%s failed:\n\n%v", action, err))).
-		AddButtons([]string{"Close"}).SetDoneFunc(func(_ int, _ string) { t.returnToMain() })
-	t.app.SetRoot(modal, true)
+	t.showErrorModal(fmt.Sprintf("%s failed:\n\n%v", action, err), nil)
 }
 
 func (t *tui) handleServerEdit() {
 	if server, ok := t.serverList.GetSelectedServer(); ok {
 		if server.Readonly {
-			t.showStatusTempColor(fmt.Sprintf("Read-only: %s is managed in %s", server.Alias, server.SourceFile), CurrentTheme.Warning)
+			t.showStatusTempColor(readonlyNotice(server), CurrentTheme.Warning)
 			return
 		}
 		editable, err := t.serverService.GetHostConfig(server)
@@ -507,28 +539,31 @@ func (t *tui) handleServerSave(server domain.Server, original *domain.Server, fo
 	}
 	if err != nil {
 		// Stay on form; show a small modal with the error
-		modal := tview.NewModal().
-			SetText(tview.Escape(fmt.Sprintf("Save failed: %v", err))).
-			AddButtons([]string{"Close"}).
-			SetDoneFunc(func(_ int, _ string) { t.app.SetRoot(form, true) })
-		t.app.SetRoot(modal, true)
+		t.showErrorModal(fmt.Sprintf("Save failed: %v", err), form)
 		return
 	}
 
 	t.refreshServerList()
 	selected := t.serverList.SelectServerByAlias(server.Alias)
 	t.handleFormCancel()
-	if selected {
+	query := ""
+	if t.searchBar != nil {
+		query = strings.TrimSpace(t.searchBar.GetText())
+	}
+	switch {
+	case selected:
 		t.showStatusTemp("Saved " + server.Alias)
-	} else {
+	case query != "":
 		t.showStatusTemp("Saved " + server.Alias + " (hidden by search filter)")
+	default:
+		t.showStatusTempColor("Saved "+server.Alias+" (not included in active SSH config)", CurrentTheme.Warning)
 	}
 }
 
 func (t *tui) handleServerDelete() {
 	if server, ok := t.serverList.GetSelectedServer(); ok {
 		if server.Readonly {
-			t.showStatusTempColor(fmt.Sprintf("Read-only: %s is managed in %s", server.Alias, server.SourceFile), CurrentTheme.Error)
+			t.showStatusTempColor(readonlyNotice(server), CurrentTheme.Error)
 			return
 		}
 		t.showDeleteConfirmModal(server)
@@ -546,13 +581,7 @@ func (t *tui) handlePingSelected() {
 		t.showStatusTemp(fmt.Sprintf("Pinging %s…", alias))
 		go func() {
 			up, dur, err := t.serverService.Ping(server)
-			if t.stopped.Load() {
-				return
-			}
-			t.app.QueueUpdateDraw(func() {
-				if t.stopped.Load() {
-					return
-				}
+			t.queueUI(func() {
 				if err != nil {
 					t.showStatusTempColor(fmt.Sprintf("Ping %s: DOWN (%v)", alias, err), CurrentTheme.Error)
 					return
@@ -590,29 +619,18 @@ func (t *tui) handleRefreshBackground() {
 		defer t.refreshInProgress.Store(false)
 
 		servers, err := t.serverService.ListServers(q)
-		if t.app == nil || t.stopped.Load() {
-			return
-		}
 		if err != nil {
-			t.app.QueueUpdateDraw(func() {
-				if t.stopped.Load() {
-					return
-				}
+			t.queueUI(func() {
 				t.showStatusTempColor(fmt.Sprintf("Refresh failed: %v", err), CurrentTheme.Error)
 			})
 			return
 		}
+		seq := t.activeSessionsSeq.Add(1)
 		sessions, sessionsErr := t.serverService.ListActiveSessions()
-		if t.stopped.Load() {
-			return
-		}
 		if strings.TrimSpace(q) == "" {
 			sortServersForUI(servers, mode)
 		}
-		t.app.QueueUpdateDraw(func() {
-			if t.stopped.Load() {
-				return
-			}
+		t.queueUI(func() {
 			currentQuery := ""
 			if t.searchBar != nil {
 				currentQuery = t.searchBar.InputField.GetText()
@@ -628,7 +646,7 @@ func (t *tui) handleRefreshBackground() {
 					t.details.ShowEmpty()
 				}
 			}
-			if sessionsErr == nil && t.sessions != nil {
+			if sessionsErr == nil && t.sessions != nil && seq >= t.activeSessionsSeq.Load() {
 				t.sessions.SetSessions(sessions)
 			}
 			if sessionsErr != nil {
@@ -675,7 +693,7 @@ func (t *tui) showDeleteConfirmModal(server domain.Server) {
 
 	modal := tview.NewModal().
 		SetText(msg).
-		AddButtons([]string{"[yellow]C[-]ancel", "[yellow]D[-]elete"}).
+		AddButtons([]string{"[::bu]C[-:-:-]ancel", "[::bu]D[-:-:-]elete"}).
 		SetDoneFunc(func(buttonIndex int, buttonLabel string) {
 			if buttonIndex == 1 {
 				confirmDelete()
@@ -723,11 +741,7 @@ func (t *tui) showEditTagsForm(server domain.Server) {
 		}
 
 		if err := t.serverService.UpdateTags(server, tags); err != nil {
-			modal := tview.NewModal().
-				SetText(tview.Escape(fmt.Sprintf("Save tags failed: %v", err))).
-				AddButtons([]string{"Close"}).
-				SetDoneFunc(func(_ int, _ string) { t.app.SetRoot(form, true) })
-			t.app.SetRoot(modal, true)
+			t.showErrorModal(fmt.Sprintf("Save tags failed: %v", err), form)
 			return
 		}
 		// Refresh UI and go back
@@ -739,8 +753,6 @@ func (t *tui) showEditTagsForm(server domain.Server) {
 	form.SetCancelFunc(func() { t.returnToMain() })
 
 	t.app.SetRoot(form, true)
-	toFocus := form
-	t.app.SetFocus(toFocus)
 }
 
 func (t *tui) handlePortForward() {
@@ -802,21 +814,8 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 	mode.SetCurrentOption(currentModeIdx)
 	form.AddFormItem(mode.SetLabel("Mode"))
 
-	isDynamic := typeChoices[currentTypeIdx] == ForwardTypeDynamic
-	if isDynamic {
-		hostField.SetText("").SetDisabled(true)
-		hostPortField.SetText("").SetDisabled(true)
-	}
-
 	showFormError := func(msg string) {
-		modal := tview.NewModal().
-			SetText(tview.Escape(msg)).
-			AddButtons([]string{"Close"}).
-			SetDoneFunc(func(_ int, _ string) {
-				t.app.SetRoot(form, true)
-				t.app.SetFocus(form)
-			})
-		t.app.SetRoot(modal, true)
+		t.showErrorModal(msg, form)
 	}
 
 	form.AddButton("Start", func() {
@@ -844,7 +843,7 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 			}
 			args = append(args, "-D", spec)
 		} else {
-			if err := validateHost(hostVal); err != nil {
+			if err := validateForwardHost(hostVal); err != nil {
 				showFormError("Invalid host: " + err.Error())
 				return
 			}
@@ -874,13 +873,7 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 			t.showStatusTemp("Starting port forward…")
 			go func() {
 				pid, err := t.serverService.StartForward(alias, args)
-				if t.stopped.Load() {
-					return
-				}
-				t.app.QueueUpdateDraw(func() {
-					if t.stopped.Load() {
-						return
-					}
+				t.queueUI(func() {
 					if err != nil {
 						t.showStatusTempColor("Forward failed: "+err.Error(), CurrentTheme.Error)
 					} else {
@@ -901,7 +894,6 @@ func (t *tui) showPortForwardForm(server domain.Server) {
 	form.SetCancelFunc(func() { t.returnToMain() })
 
 	t.app.SetRoot(form, true)
-	t.app.SetFocus(form)
 }
 
 // =============================================================================
@@ -914,8 +906,8 @@ func (t *tui) showSearchBar() {
 	}
 
 	t.left.Clear()
-	t.left.AddItem(t.searchBar, 3, 0, true)
-	t.left.AddItem(t.serverList, 0, 1, false)
+	t.left.AddItem(t.searchBar, 3, 0, false)
+	t.left.AddItem(t.serverList, 0, 1, true)
 	if t.sessions != nil {
 		t.left.AddItem(t.sessions, 6, 0, false)
 	}
@@ -1006,13 +998,11 @@ func (t *tui) showStatusTempColor(msg string, color string) {
 	seq := t.statusSeq.Add(1)
 	t.statusBar.SetText("[" + color + "]" + tview.Escape(msg) + "[-]")
 	time.AfterFunc(2*time.Second, func() {
-		if t.app != nil && !t.stopped.Load() {
-			t.app.QueueUpdateDraw(func() {
-				if !t.stopped.Load() && t.statusBar != nil && t.statusSeq.Load() == seq {
-					t.statusBar.SetText(DefaultStatusText())
-				}
-			})
-		}
+		t.queueUI(func() {
+			if t.statusBar != nil && t.statusSeq.Load() == seq {
+				t.statusBar.SetText(DefaultStatusText())
+			}
+		})
 	})
 }
 
@@ -1022,13 +1012,7 @@ func (t *tui) handleStopForwarding() {
 		alias := server.Alias
 		go func() {
 			err := t.serverService.StopForwarding(alias)
-			if t.stopped.Load() {
-				return
-			}
-			t.app.QueueUpdateDraw(func() {
-				if t.stopped.Load() {
-					return
-				}
+			t.queueUI(func() {
 				if err != nil {
 					t.showStatusTempColor("Failed to stop forwarding: "+err.Error(), CurrentTheme.Error)
 				} else {

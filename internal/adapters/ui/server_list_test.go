@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/urzeye/lazyssh/internal/core/domain"
@@ -67,5 +68,43 @@ func TestServerListPreservesSelectionAcrossRefresh(t *testing.T) {
 	list.UpdateServers(nil)
 	if _, ok := list.GetSelectedServer(); ok {
 		t.Fatal("empty list retains selection")
+	}
+}
+
+func TestServerListSyncForwardingIndicatorsUpdatesInPlace(t *testing.T) {
+	forwarding := map[string]bool{"alpha": true, "beta": false}
+	list := NewServerList().SetIsForwarding(func(alias string) bool {
+		return forwarding[alias]
+	})
+	selectionCallbacks := 0
+	list.OnSelectionChange(func(domain.Server) { selectionCallbacks++ })
+
+	list.UpdateServers([]domain.Server{{Alias: "alpha", Host: "10.0.0.1"}, {Alias: "beta", Host: "10.0.0.2"}})
+	list.SelectServerByAlias("beta")
+	selectionCallbacks = 0
+
+	alphaText, _ := list.GetItemText(0)
+	if !strings.Contains(alphaText, "Ⓕ") {
+		t.Fatalf("expected alpha forwarding indicator initially, got %q", alphaText)
+	}
+
+	// Dead tunnel disappears; beta starts forwarding.
+	forwarding["alpha"] = false
+	forwarding["beta"] = true
+	list.SyncForwardingIndicators()
+
+	alphaText, _ = list.GetItemText(0)
+	betaText, _ := list.GetItemText(1)
+	if strings.Contains(alphaText, "Ⓕ") {
+		t.Fatalf("dead forwarding indicator not cleared on alpha: %q", alphaText)
+	}
+	if !strings.Contains(betaText, "Ⓕ") {
+		t.Fatalf("new forwarding indicator missing on beta: %q", betaText)
+	}
+	if selected, ok := list.GetSelectedServer(); !ok || selected.Alias != "beta" {
+		t.Fatalf("SyncForwardingIndicators changed selection: %+v", selected)
+	}
+	if selectionCallbacks != 0 {
+		t.Fatalf("SyncForwardingIndicators triggered %d unnecessary selection callbacks", selectionCallbacks)
 	}
 }

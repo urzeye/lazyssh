@@ -145,7 +145,7 @@ func TestRunInteractiveSessionPauseBehavior(t *testing.T) {
 				svc.err = tc.err
 			}
 			view := newTestTUI(svc)
-			view.stopActiveSessionsRefresh()
+			view.shutdown()
 			view.serverList.UpdateServers(svc.servers)
 
 			paused := false
@@ -219,7 +219,7 @@ func TestHandleServerSaveFeedbackWithActiveSearchFilter(t *testing.T) {
 		servers: []domain.Server{{Alias: "prod-web", Host: "10.0.0.1"}},
 	}
 	view := newTestTUI(svc)
-	view.stopActiveSessionsRefresh()
+	view.shutdown()
 	view.showSearchBar()
 	view.searchBar.SetText("prod")
 
@@ -233,14 +233,29 @@ func TestHandleServerSaveFeedbackWithActiveSearchFilter(t *testing.T) {
 	if got := view.statusBar.GetText(true); !strings.Contains(got, "Saved prod-api") || strings.Contains(got, "hidden by search filter") {
 		t.Fatalf("status = %q, want normal saved feedback", got)
 	}
+
+	// With an empty search query, an absent newly saved host warns that it is not included.
+	unlistedSvc := &unlistedSaveService{}
+	unlistedView := newTestTUI(unlistedSvc)
+	unlistedView.shutdown()
+	unlistedView.handleServerSave(domain.Server{Alias: "unlisted", Host: "10.0.0.9"}, nil, form)
+	if got := unlistedView.statusBar.GetText(true); !strings.Contains(got, "Saved unlisted (not included in active SSH config)") {
+		t.Fatalf("status = %q, want not-included feedback", got)
+	}
 }
+
+type unlistedSaveService struct {
+	sessionService
+}
+
+func (s *unlistedSaveService) AddServer(domain.Server) error { return nil }
 
 func TestRefreshAndThemeToggleDoNotSynchronouslyQueryActiveSessions(t *testing.T) {
 	svc := &sessionService{
 		servers: []domain.Server{{Alias: "prod", Host: "10.0.0.1"}},
 	}
 	view := newTestTUI(svc)
-	view.stopActiveSessionsRefresh()
+	view.shutdown()
 	view.sessions.SetSessions([]domain.ActiveSession{{PID: 42, Alias: "prod"}})
 
 	view.refreshServerList()

@@ -18,7 +18,7 @@ import "testing"
 
 func TestUsernameAllowsDigitLeadingAccounts(t *testing.T) {
 	validator := GetFieldValidators()["User"]
-	for _, name := range []string{"123user", "123", "_service", "user@example.com", "domain:user"} {
+	for _, name := range []string{"123user", "123", "_service", "user@example.com", "domain:user", `DOMAIN\user`, "user+tag@corp.com", "tenant/user"} {
 		if !validator.Pattern.MatchString(name) {
 			t.Errorf("username %q rejected", name)
 		}

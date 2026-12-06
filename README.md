@@ -23,14 +23,14 @@
 - **Recursive `Include` parsing**: Reads full OpenSSH `Include` hierarchies (including `~`, relative paths resolved against `~/.ssh` per OpenSSH rules, and globs such as `~/.ssh/config.d/*.conf` or OrbStack/Colima configs) in OpenSSH evaluation order, and safely skips `Match` blocks.
 - **Effective config resolution**: Displays the effective parameters a host inherits from `Host *` and wildcard patterns (e.g. `Host lab-*`), matching OpenSSH first-match rules, while editing and cloning read only the host's own explicit directives without baking inherited `Host *` defaults into the host block.
 - **Managed mode (`--managed-mode`)**: Reads the full config tree from your root config while writing all additions, edits, and deletions only to a dedicated local file (default `~/.ssh/config.local`), leaving version-controlled dotfiles untouched.
-- **Origin indicators & read-only protection**: Writable hosts are marked with `🏠`; read-only hosts (from included/unmanaged files or `--ssh-config-readonly`) are marked with `🔗` and protected against edits and deletion.
+- **Origin indicators & read-only protection**: Writable hosts are marked with `🏠`; read-only hosts (from included/unmanaged files, `--ssh-config-readonly`, or aliases split across multiple `Host` blocks such as a shared `Host prod staging` plus a per-host block) are marked with `🔗` and protected against edits and deletion. Split hosts are automatically expanded into individual entries and remain connectable, inspectable, and cloneable (`C`).
 - **Safe config writes**:
   - Writes to a temporary file in the target directory and atomically replaces the config via `os.Rename` using `0600` permissions.
   - Preserves symlinks by writing directly to the resolved target file.
-  - Creates a one-time baseline backup (`<name>.original.backup`) before the first edit and rolling millisecond-timestamped backups (`<name>-<unix-ms>-lazyssh.backup`), retaining the 10 most recent backups.
+  - Stores backups under `~/.lazyssh/backups/` (isolated by a hash of the target config path so they are never matched by `Include config.*` / `Include config.d/*` globs): a one-time baseline (`<name>-<hash>.original.backup`) before the first edit plus up to 10 rolling backups (`<name>-<hash>-<unix-ms>-lazyssh.backup`).
   - Inserts newly created hosts before matching wildcard blocks so specific host rules take precedence over defaults.
   - Normalizes `IdentityFile` paths inside `$HOME` to portable `~/.ssh/...` notation and preserves quoted host patterns and negated patterns (`Host !foo`).
-- **Separate metadata storage**: Tags, pins, SSH counts, and last-seen timestamps live in `~/.lazyssh/metadata.json`; sort/theme preferences live in `~/.lazyssh/settings.json`; logs are written to `~/.lazyssh/lazyssh.log`. Editing tags never rewrites your SSH config.
+- **Separate metadata & backup storage**: Tags, pins, SSH counts, and last-seen timestamps live in `~/.lazyssh/metadata.json`; sort/theme preferences live in `~/.lazyssh/settings.json`; config backups live in `~/.lazyssh/backups/`; logs are written to `~/.lazyssh/lazyssh.log`. Editing tags never rewrites your SSH config.
 
 ### Terminal Workflow
 - **Fuzzy search & quick focus**: Search across alias, hostname/IP, user, and tags with relevance ranking. Jump directly to Search (`0` / `/`), Server List (`1`), or Details (`2`), and scroll with `j`/`k`.
@@ -40,7 +40,7 @@
   - `P` opens an interactive SCP upload/download command builder with live preview and clipboard copy.
   - `c` copies a standalone `ssh` command; `h` copies the host address (`HostName`/IP, falling back to alias).
 - **Host creation helpers**:
-  - `a` opens a 5-tab editor (`Basic`, `Connection`, `Forwarding`, `Authentication`, `Advanced`) with contextual field help and local key / `known_hosts` autocomplete.
+  - `a` opens a 5-tab editor (`Basic`, `Connection`, `Forwarding`, `Authentication`, `Advanced`) with contextual field help and local key / `known_hosts` autocomplete. `Host/IP` (`HostName`) is optional (OpenSSH falls back to the alias or inherited config); `SetEnv` accepts space-separated entries with quotes for values containing spaces (e.g. `NO_PROXY=localhost,127.0.0.1 MSG="hello world"`).
   - `C` clones the selected host into a prefilled Add form with a unique alias and cleared stats.
   - `v` parses a pasted `ssh` command from the clipboard into the Add form without executing anything.
 - **Port forwarding, ping & active sessions**:
@@ -146,7 +146,7 @@ LAZYSSH_SSH_CONFIG_READONLY=1 lazyssh
 
 | Flag | Env / Default | Description |
 |---|---|---|
-| `[filter]` / `-f, --filter` | `""` | Start the TUI with an initial fuzzy filter (cannot combine with `--connect`) |
+| `[filter]` / `-f, --filter` | `""` | Start the TUI with an initial fuzzy filter and focus on the filtered server list (cannot combine with `--connect`) |
 | `-c, --connect` | `""` | Connect directly to an exact host alias (including secondary aliases) without opening the TUI |
 | `--exit-after-session` | `false` | Exit after the selected SSH or SFTP session finishes |
 | `--sshconfig` | `~/.ssh/config` | Root SSH config file to read and pass to `ssh`/`sftp`/`scp` via `-F` |
@@ -185,8 +185,9 @@ lazyssh \
 ```
 
 In this mode:
+- Your managed file (e.g. `~/.ssh/config.local`) must already be included by the root config (via direct `Include` or a matching glob); otherwise adding a host is blocked with an actionable `Include` setup message.
 - All hosts across the root file and all `Include` files are listed with their effective inherited values.
-- Only hosts defined in `~/.ssh/config.local` are editable (`🏠`); hosts from the root config or other includes are read-only (`🔗`).
+- Only single-block hosts whose first definition is in `~/.ssh/config.local` are editable (`🏠`); hosts from the root config, other includes, or split across multiple blocks are read-only (`🔗`).
 - Adding, editing, or deleting hosts modifies only `~/.ssh/config.local`.
 - Connections still invoke OpenSSH with `-F ~/.ssh/config`, preserving identical behavior to running `ssh` directly.
 
@@ -194,8 +195,8 @@ In this mode:
 
 ## Import, SCP & SFTP Notes
 
-- **Paste SSH command (`v`)**: Parses the clipboard locally without executing shell expansions or commands. Supports common OpenSSH flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs. Explicitly rejects unsupported flags (including `-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands have literal `%` signs escaped so OpenSSH does not expand them as config tokens; `-o RemoteCommand=...` keeps template tokens as-is.
-- **SCP command helper (`P`)**: Generates a ready-to-copy `scp -F <config> [-r] -- <src> <dst>` command preserving the selected alias and root `-F` config path; it does not start a transfer automatically. Includes an optional `Legacy SCP (-O)` toggle for older servers without SFTP. Local `~` expands locally (preserving trailing slashes) while remote `~` is kept for the server. Available in read-only mode.
+- **Paste SSH command (`v`)**: Parses the clipboard locally without executing shell expansions or commands. Supports common OpenSSH flags (`-p`, `-i`, `-J`, `-L/-R/-D`, `-l`, `-b`, `-B`, `-e`, `-c`, `-m`, `-S`, `-M`, `-g`, `-A/-a`, `-X/-x/-Y`, `-C`, `-4/-6`, `-T/-t`, `-N`, `-s`, `-q/-v`, `-o Key=Value`) and `ssh://` URIs. Explicitly rejects unsupported flags (including `-F`), shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), and URI passwords. Positional remote commands have literal `%` signs escaped so OpenSSH does not expand them as config tokens; `-o RemoteCommand=...` keeps template tokens as-is.
+- **SCP command helper (`P`)**: Generates a ready-to-copy `scp -F <config> [-r] -- <src> <dst>` command preserving the selected alias and root `-F` config path; it does not start a transfer automatically. Includes an optional `Legacy SCP (-O)` toggle for older servers without SFTP (automatically escaping remote whitespace/shell metacharacters while keeping leading `~`/`~/` expandable on the server). Local `~` expands locally (preserving trailing slashes) while remote `~` is kept for the server; on Windows, the preview notes PowerShell quoting when `$` or `` ` `` appears. Available in read-only mode.
 - **System SFTP (`F`)**: Runs `sftp -F <config> -- <alias>` and returns to lazyssh when finished. Available in read-only mode.
 
 ---
@@ -206,8 +207,9 @@ In this mode:
 | Key | Action |
 |---|---|
 | `0` / `/` | Open and focus the search bar |
-| `Esc` / `Enter` *(in search bar)* | Clear and collapse the search bar |
-| `↑` / `↓` *(in search bar)* | Return to the server list and move selection |
+| `Enter` *(in search bar)* | Keep filter and focus the server list (collapses bar if empty) |
+| `Esc` *(in search bar, or while filter is visible)* | Clear filter and collapse the search bar |
+| `↓` / `↑` *(in search bar)* | Focus server list (`↓` lands on the top match; `↑` moves up / wraps to last) |
 | `1` | Focus server list |
 | `2` | Focus server details panel |
 | `↑` `↓` / `j` `k` | Navigate server list, or scroll details when Details is focused |

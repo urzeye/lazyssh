@@ -16,10 +16,12 @@ package services
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -38,10 +40,14 @@ import (
 
 var (
 	aliasPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	hostPattern  = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+	hostPattern  = regexp.MustCompile(`^[A-Za-z0-9._%-]+$`)
 )
 
-const pingResolveTimeout = 3 * time.Second
+const (
+	pingResolveTimeout      = 3 * time.Second
+	forwardStderrLimit      = 2048
+	forwardStartupCheckWait = 200 * time.Millisecond
+)
 
 type serverService struct {
 	serverRepository  ports.ServerRepository
@@ -59,6 +65,7 @@ func NewServerService(logger *zap.SugaredLogger, sr ports.ServerRepository) port
 	return &serverService{
 		logger:           logger,
 		serverRepository: sr,
+		forwards:         make(map[string][]*os.Process),
 		sshCommand: func(args ...string) *exec.Cmd {
 			// #nosec G204 -- arguments are passed directly to the system OpenSSH client.
 			return exec.Command("ssh", args...)
@@ -76,7 +83,7 @@ func NewServerService(logger *zap.SugaredLogger, sr ports.ServerRepository) port
 
 // ListServers returns a list of servers sorted with pinned on top.
 func (s *serverService) ListServers(query string) ([]domain.Server, error) {
-	servers, err := s.serverRepository.ListServers("")
+	servers, err := s.serverRepository.ListServers()
 	if err != nil {
 		s.logger.Errorw("failed to list servers", "error", err)
 		return nil, err
@@ -159,25 +166,23 @@ func rankServersForQuery(servers []domain.Server, query string) []domain.Server 
 
 func computeServerScore(server domain.Server, query string) int {
 	bestScore := 0
-	fields := []string{
-		server.Alias,
-		server.Host,
-		server.User,
-	}
-	if len(server.Aliases) > 0 {
-		fields = append(fields, strings.Join(server.Aliases, " "))
-	}
-	if len(server.Tags) > 0 {
-		fields = append(fields, strings.Join(server.Tags, " "))
-	}
-
-	for _, field := range fields {
-		if field == "" {
-			continue
+	consider := func(candidate string) {
+		if candidate == "" {
+			return
 		}
-		if score := fuzzyScore(query, field); score > bestScore {
+		if score := fuzzyScore(query, candidate); score > bestScore {
 			bestScore = score
 		}
+	}
+
+	consider(server.Alias)
+	consider(server.Host)
+	consider(server.User)
+	for _, alias := range server.Aliases {
+		consider(alias)
+	}
+	for _, tag := range server.Tags {
+		consider(tag)
 	}
 
 	return bestScore
@@ -251,6 +256,9 @@ func fuzzyScore(query, value string) int {
 		}
 	}
 
+	if score < 1 {
+		return 1
+	}
 	return score
 }
 
@@ -275,34 +283,41 @@ func validateServer(srv domain.Server) error {
 	if !aliasPattern.MatchString(srv.Alias) {
 		return fmt.Errorf("alias may contain letters, digits, dot, dash, underscore")
 	}
-	if srv.Host != "" {
-		if ip := net.ParseIP(srv.Host); ip == nil {
-			if strings.Contains(srv.Host, " ") {
-				return fmt.Errorf("host must not contain spaces")
-			}
-			if !hostPattern.MatchString(srv.Host) {
-				return fmt.Errorf("host contains invalid characters")
-			}
-			if strings.HasPrefix(srv.Host, ".") || strings.HasSuffix(srv.Host, ".") {
-				return fmt.Errorf("host must not start or end with a dot")
-			}
-			for _, lbl := range strings.Split(srv.Host, ".") {
-				if lbl == "" {
-					return fmt.Errorf("host must not contain empty labels")
-				}
-				if strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
-					return fmt.Errorf("hostname labels must not start or end with a hyphen")
-				}
-			}
-		}
+	if err := validateServerHostName(srv.Host); err != nil {
+		return err
 	}
 	if srv.Port != 0 && (srv.Port < 1 || srv.Port > 65535) {
 		return fmt.Errorf("port must be a number between 1 and 65535")
 	}
-	switch strings.ToLower(srv.SessionType) {
-	case "", "none", "subsystem", "default":
-	default:
-		return fmt.Errorf("invalid SessionType %q", srv.SessionType)
+	return nil
+}
+
+func validateServerHostName(host string) error {
+	if host == "" {
+		return nil
+	}
+	for _, r := range host {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("host must not contain whitespace or control characters")
+		}
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	if !hostPattern.MatchString(host) {
+		return fmt.Errorf("host contains invalid characters")
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.HasSuffix(trimmed, ".") {
+		return fmt.Errorf("host must not start with a dot or end with multiple dots")
+	}
+	for _, lbl := range strings.Split(trimmed, ".") {
+		if lbl == "" {
+			return fmt.Errorf("host must not contain empty labels")
+		}
+		if strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
+			return fmt.Errorf("hostname labels must not start or end with a hyphen")
+		}
 	}
 	return nil
 }
@@ -370,27 +385,7 @@ func shouldRecordSSH(err error) bool {
 
 // SSH starts an interactive SSH session to the given alias using the system's ssh client.
 func (s *serverService) SSH(alias string) error {
-	s.logger.Infow("ssh start", "alias", alias)
-	// #nosec G204 -- lazyssh intentionally delegates to the user's local ssh client
-	// using the selected alias and configured SSH config path.
-	cmd := s.sshCommand("-F", s.serverRepository.GetConfigFile(), "--", alias)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	err := cmd.Run()
-	if shouldRecordSSH(err) {
-		if recErr := s.serverRepository.RecordSSH(alias); recErr != nil {
-			s.logger.Errorw("failed to record ssh metadata", "alias", alias, "error", recErr)
-		}
-	}
-	if err != nil {
-		s.logger.Errorw("ssh command failed", "alias", alias, "error", err)
-		return err
-	}
-
-	s.logger.Infow("ssh end", "alias", alias)
-	return nil
+	return s.SSHWithArgs(alias, nil)
 }
 
 // SFTP starts an interactive session using the selected root configuration.
@@ -410,10 +405,11 @@ func (s *serverService) SFTP(alias string) error {
 
 // SSHWithArgs runs system ssh with provided extra args (e.g., -L/-R/-D) for the given alias.
 func (s *serverService) SSHWithArgs(alias string, extraArgs []string) error {
-	s.logger.Infow("ssh start (with args)", "alias", alias, "args", extraArgs)
-	args := append([]string{}, extraArgs...)
+	s.logger.Infow("ssh start", "alias", alias, "args", extraArgs)
+	args := make([]string, 0, len(extraArgs)+4)
+	args = append(args, extraArgs...)
 	args = append(args, "-F", s.serverRepository.GetConfigFile(), "--", alias)
-	// #nosec G204
+	// #nosec G204 -- lazyssh intentionally delegates to the user's local ssh client.
 	cmd := s.sshCommand(args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -426,42 +422,52 @@ func (s *serverService) SSHWithArgs(alias string, extraArgs []string) error {
 		}
 	}
 	if err != nil {
-		s.logger.Errorw("ssh (with args) failed", "alias", alias, "error", err)
+		s.logger.Errorw("ssh command failed", "alias", alias, "error", err)
 		return err
 	}
-	s.logger.Infow("ssh end (with args)", "alias", alias)
+	s.logger.Infow("ssh end", "alias", alias)
 	return nil
+}
+
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := b.max - b.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			b.buf.Write(p[:remaining])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
 }
 
 // StartForward starts ssh port forwarding in the background and tracks the process.
 func (s *serverService) StartForward(alias string, extraArgs []string) (int, error) {
-	s.fwMu.Lock()
-	if s.forwards == nil {
-		s.forwards = make(map[string][]*os.Process)
-	}
-	s.fwMu.Unlock()
-
-	args := append([]string{}, extraArgs...)
+	args := make([]string, 0, len(extraArgs)+8)
+	args = append(args, "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes")
+	args = append(args, extraArgs...)
 	args = append(args, "-F", s.serverRepository.GetConfigFile(), "-N", "--", alias)
 
-	// #nosec G204
+	// #nosec G204 -- arguments are passed directly to the system OpenSSH client.
 	cmd := s.sshCommand(args...)
-
-	// Detach from TTY: discard stdio
-	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if err != nil {
-		return 0, fmt.Errorf("failed to open devnull: %w", err)
-	}
-	defer func() {
-		if devNull != nil {
-			_ = devNull.Close()
-		}
-	}()
-
-	cmd.Stdin = devNull
-	cmd.Stdout = devNull
-	cmd.Stderr = devNull
-	// Set SysProcAttr in an OS-specific way (see sysprocattr_* files)
+	// Stdin/Stdout left nil so os/exec connects them to os.DevNull.
+	stderrBuf := &limitedBuffer{max: forwardStderrLimit}
+	cmd.Stderr = stderrBuf
+	// Set SysProcAttr in an OS-specific way (see sysprocattr_* files).
 	sysProcAttr := &syscall.SysProcAttr{}
 	setDetach(sysProcAttr)
 	cmd.SysProcAttr = sysProcAttr
@@ -481,36 +487,67 @@ func (s *serverService) StartForward(alias string, extraArgs []string) (int, err
 	s.forwards[alias] = append(s.forwards[alias], proc)
 	s.fwMu.Unlock()
 
-	// Cleanup on exit
-	go func(a string, c *exec.Cmd, dn *os.File) {
-		_ = c.Wait()
-		_ = dn.Close()
-
-		s.fwMu.Lock()
-		defer s.fwMu.Unlock()
-
-		procs := s.forwards[a]
-		if len(procs) == 0 {
-			return
-		}
-
-		filtered := make([]*os.Process, 0, len(procs))
-		for _, p := range procs {
-			if p != nil && p.Pid != pid {
-				filtered = append(filtered, p)
+	// Cleanup on exit and report immediate startup failure.
+	done := make(chan error, 1)
+	go func(a string, c *exec.Cmd, buf *limitedBuffer) {
+		waitErr := c.Wait()
+		s.removeForwardProcess(a, pid)
+		if waitErr != nil {
+			if msg := buf.String(); msg != "" {
+				s.logger.Warnw("ssh port forward exited", "alias", a, "pid", pid, "error", waitErr, "stderr", msg)
+			} else {
+				s.logger.Warnw("ssh port forward exited", "alias", a, "pid", pid, "error", waitErr)
 			}
 		}
+		done <- waitErr
+	}(alias, cmd, stderrBuf)
 
-		if len(filtered) == 0 {
-			delete(s.forwards, a)
-		} else {
-			s.forwards[a] = filtered
+	timer := time.NewTimer(forwardStartupCheckWait)
+	defer timer.Stop()
+
+	select {
+	case waitErr := <-done:
+		msg := stderrBuf.String()
+		switch {
+		case msg != "" && waitErr != nil:
+			return 0, fmt.Errorf("ssh forward failed: %s (%w)", msg, waitErr)
+		case msg != "":
+			return 0, fmt.Errorf("ssh forward exited immediately: %s", msg)
+		case waitErr != nil:
+			return 0, fmt.Errorf("ssh forward failed: %w", waitErr)
+		default:
+			return 0, fmt.Errorf("ssh forward exited immediately")
 		}
-	}(alias, cmd, devNull)
+	case <-timer.C:
+		return pid, nil
+	}
+}
 
-	devNull = nil // Prevent defer from closing it
+func (s *serverService) removeForwardProcess(alias string, pid int) {
+	s.fwMu.Lock()
+	defer s.fwMu.Unlock()
 
-	return pid, nil
+	procs := s.forwards[alias]
+	if len(procs) == 0 {
+		return
+	}
+
+	filtered := make([]*os.Process, 0, len(procs))
+	for _, p := range procs {
+		if p != nil && p.Pid != pid {
+			filtered = append(filtered, p)
+		}
+	}
+
+	if len(filtered) == 0 {
+		delete(s.forwards, alias)
+	} else {
+		s.forwards[alias] = filtered
+	}
+}
+
+func isProcessAlreadyDone(err error) bool {
+	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
 }
 
 // StopForwarding kills all active forward processes for the alias.
@@ -526,12 +563,13 @@ func (s *serverService) StopForwarding(alias string) error {
 
 	var errs []error
 	for _, p := range procs {
-		if p != nil {
-			if err := p.Signal(syscall.SIGTERM); err != nil {
-				// If SIGTERM fails, try SIGKILL
-				if killErr := p.Kill(); killErr != nil {
-					errs = append(errs, fmt.Errorf("failed to kill pid %d: %w", p.Pid, killErr))
-				}
+		if p == nil {
+			continue
+		}
+		if err := p.Signal(syscall.SIGTERM); err != nil && !isProcessAlreadyDone(err) {
+			// If SIGTERM fails (e.g. unsupported on Windows), fall back to Kill.
+			if killErr := p.Kill(); killErr != nil && !isProcessAlreadyDone(killErr) {
+				errs = append(errs, fmt.Errorf("failed to kill pid %d: %w", p.Pid, killErr))
 			}
 		}
 	}
@@ -564,12 +602,7 @@ func (s *serverService) Ping(server domain.Server) (bool, time.Duration, error) 
 	defer cancel()
 
 	resolveArgs := []string{"-G", "-F", s.serverRepository.GetConfigFile(), "--", server.Alias}
-	var cmd *exec.Cmd
-	if s.sshCommandContext != nil {
-		cmd = s.sshCommandContext(ctx, resolveArgs...)
-	} else {
-		cmd = s.sshCommand(resolveArgs...)
-	}
+	cmd := s.sshCommandContext(ctx, resolveArgs...)
 
 	host, port, ok := resolveSSHDestination(cmd)
 	if !ok {

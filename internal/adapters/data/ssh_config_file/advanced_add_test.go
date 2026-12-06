@@ -37,7 +37,7 @@ func TestAddServerRetainsAdvancedOptions(t *testing.T) {
 	if err := repo.AddServer(server); err != nil {
 		t.Fatal(err)
 	}
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,5 +93,143 @@ func TestNewHostProxyPrecedenceIsDeterministic(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "proxyjump bastion") {
 		t.Fatalf("OpenSSH did not retain jump priority:\n%s", output)
+	}
+}
+
+func TestEffectiveProxyPrecedenceMatchesOpenSSH(t *testing.T) {
+	tests := []struct {
+		name            string
+		config          string
+		wantEffJump     string
+		wantEffCmd      string
+		wantLocalJump   string
+		wantLocalCmd    string
+		wantSSHContains string
+	}{
+		{
+			name: "ProxyJump before ProxyCommand suppresses ProxyCommand in effective view",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyJump bastion
+    ProxyCommand nc %h %p
+`,
+			wantEffJump:     "bastion",
+			wantEffCmd:      "",
+			wantLocalJump:   "bastion",
+			wantLocalCmd:    "nc %h %p",
+			wantSSHContains: "proxyjump bastion",
+		},
+		{
+			name: "ProxyCommand before ProxyJump suppresses ProxyJump in effective view",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyCommand nc %h %p
+    ProxyJump bastion
+`,
+			wantEffJump:     "",
+			wantEffCmd:      "nc %h %p",
+			wantLocalJump:   "bastion",
+			wantLocalCmd:    "nc %h %p",
+			wantSSHContains: "proxycommand nc %h %p",
+		},
+		{
+			name: "explicit ProxyJump none followed by ProxyCommand preserves both",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyJump none
+    ProxyCommand nc %h %p
+`,
+			wantEffJump:     "none",
+			wantEffCmd:      "nc %h %p",
+			wantLocalJump:   "none",
+			wantLocalCmd:    "nc %h %p",
+			wantSSHContains: "proxycommand nc %h %p",
+		},
+		{
+			name: "host ProxyCommand overrides wildcard ProxyJump",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyCommand nc %h %p
+
+Host *
+    ProxyJump bastion
+`,
+			wantEffJump:     "",
+			wantEffCmd:      "nc %h %p",
+			wantLocalJump:   "",
+			wantLocalCmd:    "nc %h %p",
+			wantSSHContains: "proxycommand nc %h %p",
+		},
+		{
+			name: "host ProxyJump overrides wildcard ProxyCommand",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyJump bastion
+
+Host *
+    ProxyCommand nc %h %p
+`,
+			wantEffJump:     "bastion",
+			wantEffCmd:      "",
+			wantLocalJump:   "bastion",
+			wantLocalCmd:    "",
+			wantSSHContains: "proxyjump bastion",
+		},
+		{
+			name: "host ProxyJump none allows wildcard ProxyCommand",
+			config: `Host target
+    HostName 10.0.0.1
+    ProxyJump none
+
+Host *
+    ProxyCommand nc %h %p
+`,
+			wantEffJump:     "none",
+			wantEffCmd:      "nc %h %p",
+			wantLocalJump:   "none",
+			wantLocalCmd:    "",
+			wantSSHContains: "proxycommand nc %h %p",
+		},
+	}
+
+	sshPath, sshErr := exec.LookPath("ssh")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config")
+			if err := os.WriteFile(cfgPath, []byte(tt.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			repo := NewRepository(zap.NewNop().Sugar(), cfgPath, filepath.Join(dir, "meta.json"))
+			servers, err := repo.ListServers()
+			if err != nil || len(servers) != 1 {
+				t.Fatalf("ListServers() = %+v, %v", servers, err)
+			}
+			got := servers[0]
+			if got.ProxyJump != tt.wantEffJump || got.ProxyCommand != tt.wantEffCmd {
+				t.Fatalf("effective proxy = (jump=%q, cmd=%q), want (jump=%q, cmd=%q)",
+					got.ProxyJump, got.ProxyCommand, tt.wantEffJump, tt.wantEffCmd)
+			}
+
+			declared, err := repo.GetHostConfig(got)
+			if err != nil {
+				t.Fatalf("GetHostConfig() error = %v", err)
+			}
+			if declared.ProxyJump != tt.wantLocalJump || declared.ProxyCommand != tt.wantLocalCmd {
+				t.Fatalf("declared proxy = (jump=%q, cmd=%q), want (jump=%q, cmd=%q)",
+					declared.ProxyJump, declared.ProxyCommand, tt.wantLocalJump, tt.wantLocalCmd)
+			}
+
+			if sshErr == nil {
+				out, err := exec.Command(sshPath, "-G", "-F", cfgPath, "target").CombinedOutput()
+				if err != nil {
+					t.Fatalf("ssh -G failed: %v\n%s", err, out)
+				}
+				if !strings.Contains(string(out), tt.wantSSHContains) {
+					t.Fatalf("ssh -G output missing %q:\n%s", tt.wantSSHContains, out)
+				}
+			}
+		})
 	}
 }

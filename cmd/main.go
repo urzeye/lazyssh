@@ -31,7 +31,6 @@ import (
 	"github.com/urzeye/lazyssh/internal/core/ports"
 	"github.com/urzeye/lazyssh/internal/core/services"
 	"github.com/urzeye/lazyssh/internal/logger"
-	"go.uber.org/zap"
 )
 
 var (
@@ -39,7 +38,7 @@ var (
 	gitCommit = "unknown"
 )
 
-func newRootCommand(log *zap.SugaredLogger, home string) *cobra.Command {
+func newRootCommand() *cobra.Command {
 	var sshConfigFile, managedSSHConfigFile, filter, connect string
 	var managedMode, sshConfigReadOnly, exitAfterSession bool
 	const (
@@ -72,11 +71,21 @@ func newRootCommand(log *zap.SugaredLogger, home string) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			log, err := logger.New("LAZYSSH")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = log.Sync() }()
+
 			configPath := sshConfigFile
 			if configPath == "" {
 				configPath = filepath.Join(home, ".ssh", "config")
 			}
-			configPath, err := absoluteConfigPath(configPath, home)
+			configPath, err = absoluteConfigPath(configPath, home)
 			if err != nil {
 				return err
 			}
@@ -94,9 +103,11 @@ func newRootCommand(log *zap.SugaredLogger, home string) *cobra.Command {
 			}
 
 			metaDataFile := filepath.Join(home, ".lazyssh", "metadata.json")
-			serverRepo := ssh_config_file.NewRepositoryWithWritePath(log, configPath, managedConfigPath, metaDataFile)
+			var serverRepo ports.ServerRepository
 			if sshConfigReadOnly {
 				serverRepo = ssh_config_file.NewReadOnlyRepository(log, configPath, metaDataFile)
+			} else {
+				serverRepo = ssh_config_file.NewRepositoryWithWritePath(log, configPath, managedConfigPath, metaDataFile)
 			}
 
 			serverService := services.NewServerService(log, serverRepo)
@@ -108,10 +119,10 @@ func newRootCommand(log *zap.SugaredLogger, home string) *cobra.Command {
 			return tui.Run()
 		},
 	}
-	rootCmd.PersistentFlags().StringVar(&sshConfigFile, "sshconfig", "", sshConfigHelp)
-	rootCmd.PersistentFlags().BoolVar(&managedMode, "managed-mode", false, managedModeHelp)
-	rootCmd.PersistentFlags().StringVar(&managedSSHConfigFile, "managed-sshconfig", "", managedSSHConfigHelp)
-	rootCmd.PersistentFlags().BoolVar(
+	rootCmd.Flags().StringVar(&sshConfigFile, "sshconfig", "", sshConfigHelp)
+	rootCmd.Flags().BoolVar(&managedMode, "managed-mode", false, managedModeHelp)
+	rootCmd.Flags().StringVar(&managedSSHConfigFile, "managed-sshconfig", "", managedSSHConfigHelp)
+	rootCmd.Flags().BoolVar(
 		&sshConfigReadOnly,
 		"ssh-config-readonly",
 		envBool("LAZYSSH_SSH_CONFIG_READONLY"),
@@ -130,18 +141,7 @@ func main() {
 }
 
 func run() int {
-	log, err := logger.New("LAZYSSH")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() { _ = log.Sync() }()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	if err := newRootCommand(log, home).Execute(); err != nil {
+	if err := newRootCommand().Execute(); err != nil {
 		return handleCommandError(err, os.Stderr)
 	}
 	return 0
@@ -194,8 +194,8 @@ func connectAlias(service ports.ServerService, alias string) error {
 }
 
 func envBool(name string) bool {
-	switch os.Getenv(name) {
-	case "1", "true", "TRUE", "True", "yes", "YES", "Yes", "on", "ON", "On":
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
 		return true
 	default:
 		return false

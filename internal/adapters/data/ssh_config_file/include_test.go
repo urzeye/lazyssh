@@ -58,7 +58,7 @@ func TestListServersLoadsIncludedConfigsRecursively(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -175,7 +175,7 @@ Host lab-*
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -231,7 +231,7 @@ Include config.d/*.conf
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}
@@ -266,7 +266,7 @@ func TestQuotedAliasesAreNormalizedForListingAndDelete(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

@@ -92,7 +92,7 @@ func TestUpdateServerStoresIdentityFileRelativeToHome(t *testing.T) {
 	}
 
 	repo := NewRepository(zap.NewNop().Sugar(), configPath, metadataPath)
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil {
 		t.Fatalf("ListServers() error = %v", err)
 	}

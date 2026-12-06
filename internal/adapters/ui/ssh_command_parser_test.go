@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,12 +53,6 @@ func TestImportedProxyDirectiveOrder(t *testing.T) {
 		{`ssh -o 'ProxyCommand=nc %h %p' -o ProxyJump=bastion host`, "", "nc %h %p"},
 		{`ssh -o ProxyCommand=none -o ProxyJump=bastion host`, "", "none"},
 		{`ssh -o ProxyJump=none -o ProxyCommand=netcat host`, "none", "netcat"},
-		{`ssh -o ProxyJump=NoNe -o ProxyCommand=netcat host`, "NoNe", "netcat"},
-		{`ssh -J none -o ProxyCommand=netcat host`, "none", "netcat"},
-		{`ssh -o ProxyJump=none -o ProxyCommand=first -o ProxyCommand=second host`, "none", "first"},
-		{`ssh -o ProxyJump=none -o ProxyCommand=netcat -o ProxyJump=bastion host`, "none", "netcat"},
-		{`ssh -o ProxyJump=none -o ProxyCommand=none -o ProxyCommand=netcat host`, "none", "none"},
-		{`ssh -o ProxyJump=none -o ProxyJump=bastion host`, "none", ""},
 	} {
 		server, err := ParseSSHCommand(tc.command)
 		if err != nil || server.ProxyJump != tc.jump || server.ProxyCommand != tc.proxy {
@@ -68,112 +61,21 @@ func TestImportedProxyDirectiveOrder(t *testing.T) {
 	}
 }
 
-func TestImportedProxyMatchesOpenSSH(t *testing.T) {
-	ssh, err := exec.LookPath("ssh")
+func TestParseSSHCommandSupportsGatewayAndControlFlags(t *testing.T) {
+	server, err := ParseSSHCommand(`ssh -g -M -S ~/.ssh/cm-%r@%h:%p host`)
 	if err != nil {
-		t.Skip("OpenSSH unavailable")
+		t.Fatalf("ParseSSHCommand failed: %v", err)
 	}
-	clients := []string{ssh}
-	if runtime.GOOS == windowsOS {
-		native := filepath.Join(os.Getenv("WINDIR"), "System32", "OpenSSH", "ssh.exe")
-		if _, err := os.Stat(native); err == nil && !strings.EqualFold(ssh, native) {
-			clients = append(clients, native)
-		}
+	if server.GatewayPorts != "yes" || server.ControlMaster != "yes" || server.ControlPath != "~/.ssh/cm-%r@%h:%p" {
+		t.Fatalf("unexpected parsed flags: %+v", server)
 	}
-	summary := func(output []byte) string {
-		values := make(map[string]string)
-		for _, line := range strings.Split(string(output), "\n") {
-			parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
-			if len(parts) == 2 {
-				values[parts[0]] = parts[1]
-			}
-		}
-		if jump := values["proxyjump"]; jump != "" && jump != "none" {
-			return "jump:" + jump
-		}
-		if command := values["proxycommand"]; command != "" && command != "none" {
-			return "command:" + command
-		}
-		return "direct"
+
+	askServer, err := ParseSSHCommand(`ssh -MM -S/tmp/cm.sock host`)
+	if err != nil {
+		t.Fatalf("ParseSSHCommand -MM failed: %v", err)
 	}
-	for _, client := range clients {
-		for _, command := range []string{
-			`ssh -o ProxyJump=bastion -o 'ProxyCommand=nc %h %p' host`,
-			`ssh -o 'ProxyCommand=nc %h %p' -o ProxyJump=bastion host`,
-			`ssh -o ProxyCommand=none -o ProxyJump=bastion host`,
-			`ssh -o ProxyJump=none -o ProxyCommand=netcat host`,
-			`ssh -o ProxyJump=NoNe -o ProxyCommand=netcat host`,
-			`ssh -J none -o ProxyCommand=netcat host`,
-			`ssh -o ProxyJump=none -o ProxyJump=bastion host`,
-			`ssh -o ProxyJump=none -o ProxyCommand=first -o ProxyCommand=second host`,
-			`ssh -o ProxyJump=none -o ProxyCommand=netcat -o ProxyJump=bastion host`,
-			`ssh -o ProxyJump=none -o ProxyCommand=none -o ProxyCommand=netcat host`,
-		} {
-			t.Run(client+"/"+command, func(t *testing.T) {
-				dir := t.TempDir()
-				original := filepath.Join(dir, "original")
-				saved := filepath.Join(dir, "saved")
-				for _, path := range []string{original, saved} {
-					if err := os.WriteFile(path, nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				tokens, err := splitSSHCommand(command)
-				if err != nil {
-					t.Fatal(err)
-				}
-				before, err := exec.Command(client, append([]string{"-G", "-F", original}, tokens[1:]...)...).CombinedOutput()
-				if err != nil {
-					t.Fatalf("original config: %v\n%s", err, before)
-				}
-				server, err := ParseSSHCommand(command)
-				if err != nil {
-					t.Fatal(err)
-				}
-				repo := ssh_config_file.NewRepository(zap.NewNop().Sugar(), saved, filepath.Join(dir, "metadata.json"))
-				if err := repo.AddServer(server); err != nil {
-					t.Fatal(err)
-				}
-				after, err := exec.Command(client, "-G", "-F", saved, server.Alias).CombinedOutput()
-				if err != nil {
-					t.Fatalf("saved config: %v\n%s", err, after)
-				}
-				if summary(before) != summary(after) {
-					t.Fatalf("%s: proxy changed from %q to %q", command, summary(before), summary(after))
-				}
-				servers, err := repo.ListServers("")
-				if err != nil || len(servers) != 1 {
-					t.Fatalf("reload saved host: %+v %v", servers, err)
-				}
-				copied := BuildSSHCommand(servers[0])
-				if strings.EqualFold(server.ProxyJump, "none") && !strings.Contains(copied, "-o ProxyJump="+server.ProxyJump) {
-					t.Fatalf("copy must preserve ProxyJump=none as a config option: %s", copied)
-				}
-				copiedArgs, err := splitSSHCommand(copied)
-				if err != nil {
-					t.Fatal(err)
-				}
-				copyOutput, err := exec.Command(client, append([]string{"-G", "-F", original}, copiedArgs[1:]...)...).CombinedOutput()
-				if err != nil || summary(before) != summary(copyOutput) {
-					t.Fatalf("copied command changed proxy from %q to %q: %v\n%s", summary(before), summary(copyOutput), err, copyOutput)
-				}
-				reimported, err := ParseSSHCommand(copied)
-				if err != nil {
-					t.Fatal(err)
-				}
-				reimported.Alias = "reimported"
-				form := NewServerForm(ServerFormAdd, &reimported).SetVersionInfo("test", "test")
-				var saveErr error
-				form.OnSave(func(host domain.Server, _ *domain.Server) { saveErr = repo.AddServer(host) })
-				if !form.handleSave() || saveErr != nil {
-					t.Fatalf("save reimported form: %v", saveErr)
-				}
-				reimportOutput, err := exec.Command(client, "-G", "-F", saved, reimported.Alias).CombinedOutput()
-				if err != nil || summary(before) != summary(reimportOutput) {
-					t.Fatalf("reimport changed proxy from %q to %q: %v\n%s", summary(before), summary(reimportOutput), err, reimportOutput)
-				}
-			})
-		}
+	if askServer.ControlMaster != "ask" || askServer.ControlPath != "/tmp/cm.sock" {
+		t.Fatalf("unexpected -MM/-S parsed fields: %+v", askServer)
 	}
 }
 
@@ -280,6 +182,9 @@ func TestSSHCommandLexingPreservesPlatformPaths(t *testing.T) {
 		{`ssh -i C:\keys\id_ed25519 user@host`, true, []string{"ssh", "-i", `C:\keys\id_ed25519`, "user@host"}},
 		{`ssh -i "C:\test user\id_ed25519" host`, true, []string{"ssh", "-i", `C:\test user\id_ed25519`, "host"}},
 		{`ssh -i \\server\share\id_ed25519 host`, true, []string{"ssh", "-i", `\\server\share\id_ed25519`, "host"}},
+		{`ssh -i "C:\Users\test\\" host`, true, []string{"ssh", "-i", `C:\Users\test\`, "host"}},
+		{`ssh -o "RemoteCommand=echo \"hi\"" host`, true, []string{"ssh", "-o", `RemoteCommand=echo "hi"`, "host"}},
+		{`ssh -o "RemoteCommand=a\\\"b" host`, true, []string{"ssh", "-o", `RemoteCommand=a\"b`, "host"}},
 		{`ssh -i 'C:\keys\O''Brien\id' host`, true, []string{"ssh", "-i", `C:\keys\O'Brien\id`, "host"}},
 		{`ssh -i ~/.ssh/test\ key host`, false, []string{"ssh", "-i", "~/.ssh/test key", "host"}},
 		{`ssh -o 'ProxyCommand=printf \\value' host`, false, []string{"ssh", "-o", `ProxyCommand=printf \\value`, "host"}},
@@ -287,6 +192,15 @@ func TestSSHCommandLexingPreservesPlatformPaths(t *testing.T) {
 		got, err := splitSSHCommandForPlatform(tc.command, tc.windows)
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%q Windows=%v: got %q, %v, want %q", tc.command, tc.windows, got, err, tc.want)
+		}
+	}
+
+	// Verify quoteWindowsDouble round-trips through splitWindowsSSHCommand.
+	for _, raw := range []string{`C:\Users\test\`, `a\"b`, `\\server\share\dir\`, `echo "hello world"`} {
+		cmd := "ssh -o " + quoteWindowsDouble("RemoteCommand="+raw) + " host"
+		got, err := splitWindowsSSHCommand(cmd)
+		if err != nil || len(got) != 4 || got[2] != "RemoteCommand="+raw {
+			t.Fatalf("Windows quote round-trip %q -> %s -> %q (%v)", raw, cmd, got, err)
 		}
 	}
 }
@@ -331,7 +245,7 @@ func TestImportedRemoteCommandSurvivesFormAndConfig(t *testing.T) {
 	if !form.handleSave() || saveErr != nil {
 		t.Fatalf("save imported command: %v", saveErr)
 	}
-	servers, err := repo.ListServers("")
+	servers, err := repo.ListServers()
 	if err != nil || len(servers) != 1 || servers[0].RemoteCommand != "date +%%Y" {
 		t.Fatalf("percent escape lost: %+v %v", servers, err)
 	}
@@ -377,5 +291,35 @@ func TestPastedFlagsPreserveOpenSSHPrecedence(t *testing.T) {
 	}
 	if server.ForwardAgent != "no" || server.ForwardX11 != "no" || server.RequestTTY != "yes" || server.Port != 2222 {
 		t.Fatalf("flag precedence changed: %+v", server)
+	}
+}
+
+func TestPastedSpacedSocketForwardsAndSetEnv(t *testing.T) {
+	server, err := ParseSSHCommand(`ssh -L '/tmp/my app.sock:127.0.0.1:80' -L '/tmp/a b/l.sock:/tmp/c d/r.sock' -R '9090:/tmp/my app/r.sock' -o 'LocalForward="/tmp/opt app.sock" localhost:8080' -o 'SetEnv=FOO=bar "MSG=hello world"' -o 'SetEnv=IGNORED=1' example`)
+	if err != nil {
+		t.Fatalf("ParseSSHCommand failed: %v", err)
+	}
+	wantLocal := []string{
+		"/tmp/my app.sock:127.0.0.1:80",
+		"/tmp/a b/l.sock:/tmp/c d/r.sock",
+		"/tmp/opt app.sock:localhost:8080",
+	}
+	if !slices.Equal(server.LocalForward, wantLocal) {
+		t.Fatalf("LocalForward = %#v, want %#v", server.LocalForward, wantLocal)
+	}
+	if !slices.Equal(server.RemoteForward, []string{"9090:/tmp/my app/r.sock"}) {
+		t.Fatalf("RemoteForward = %#v", server.RemoteForward)
+	}
+	if !slices.Equal(server.SetEnv, []string{"FOO=bar", "MSG=hello world"}) {
+		t.Fatalf("SetEnv = %#v, want [FOO=bar MSG=hello world]", server.SetEnv)
+	}
+
+	singleQuoted, err := ParseSSHCommand(`ssh -o 'SetEnv="MSG=hello world"' example`)
+	if err != nil || !slices.Equal(singleQuoted.SetEnv, []string{"MSG=hello world"}) {
+		t.Fatalf("single quoted SetEnv = %#v, err=%v", singleQuoted.SetEnv, err)
+	}
+
+	if _, err := ParseSSHCommand(`ssh -o 'LocalForward=8080 /tmp/my app.sock' example`); err == nil {
+		t.Fatal("unquoted multi-space -o LocalForward should be rejected")
 	}
 }

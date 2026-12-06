@@ -16,7 +16,7 @@ package ui
 
 import (
 	"fmt"
-	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,10 +24,6 @@ import (
 	"github.com/rivo/tview"
 	"github.com/urzeye/lazyssh/internal/core/domain"
 )
-
-// sshDefaults is now replaced by SSHFieldDefaults in defaults.go
-// This variable references the centralized defaults for consistency
-var sshDefaults = SSHFieldDefaults
 
 type ServerFormMode int
 
@@ -37,39 +33,37 @@ const (
 )
 
 const (
-	tabSeparator = "[gray]|[-] " // Tab separator with gray color
-
 	// SessionType values (sessionTypeNone and sessionTypeSubsystem are in utils.go)
 	sessionTypeDefault = "default"
 )
 
 type ServerForm struct {
-	*tview.Flex                    // The root container (includes header, form panel and hint bar)
-	header             *AppHeader  // The app header
-	formPanel          *tview.Flex // The actual form panel
-	pages              *tview.Pages
-	tabBar             *tview.TextView
-	forms              map[string]*tview.Form
-	currentTab         string
-	tabs               []string
-	tabAbbrev          map[string]string // Abbreviated tab names for narrow views
-	mode               ServerFormMode
-	original           *domain.Server
-	onSave             func(domain.Server, *domain.Server)
-	onCancel           func()
-	app                *tview.Application // Reference to app for showing modals
-	version            string             // Version for header
-	commit             string             // Commit for header
-	validation         *ValidationState   // Validation state for all fields
-	helpPanel          *tview.TextView    // Help panel for field descriptions
-	helpMode           HelpDisplayMode    // Current help display mode
-	currentField       string             // Currently focused field
-	mainContainer      *tview.Flex        // Container for form and help panel
-	lastLayoutWidth    int                // Last width used to build responsive form/help layout
-	lastLayoutHelpMode HelpDisplayMode    // Last help mode used to build layout
-	lastHelpWidth      int                // Last width used to render help panel
-	lastTabBarWidth    int                // Last width used to render tab bar
-	lastTabBarTab      string             // Last active tab rendered in tab bar
+	*tview.Flex                 // The root container (includes header, form panel and hint bar)
+	header          *AppHeader  // The app header
+	formPanel       *tview.Flex // The actual form panel
+	pages           *tview.Pages
+	tabBar          *tview.TextView
+	forms           map[string]*tview.Form
+	inputs          map[string]*tview.InputField
+	dropdowns       map[string]*tview.DropDown
+	currentTab      string
+	tabs            []string
+	tabAbbrev       map[string]string // Abbreviated tab names for narrow views
+	mode            ServerFormMode
+	original        *domain.Server
+	initialData     ServerFormData
+	onSave          func(domain.Server, *domain.Server)
+	onCancel        func()
+	app             *tview.Application // Reference to app for showing modals
+	version         string             // Version for header
+	commit          string             // Commit for header
+	validation      *ValidationState   // Validation state for all fields
+	helpPanel       *tview.TextView    // Help panel for field descriptions
+	currentField    string             // Currently focused field
+	mainContainer   *tview.Flex        // Container for form and help panel
+	lastLayoutWidth int                // Last width used to build responsive form/help layout
+	lastTabBarWidth int                // Last width used to render tab bar
+	lastTabBarTab   string             // Last active tab rendered in tab bar
 }
 
 func NewServerForm(mode ServerFormMode, original *domain.Server) *ServerForm {
@@ -81,7 +75,9 @@ func NewServerForm(mode ServerFormMode, original *domain.Server) *ServerForm {
 	helpPanel.SetBorder(true).
 		SetBorderPadding(0, 0, 1, 1).
 		SetTitle(" Help ").
-		SetTitleAlign(tview.AlignCenter)
+		SetTitleAlign(tview.AlignCenter).
+		SetBorderColor(CurrentTheme.Border).
+		SetTitleColor(CurrentTheme.Title)
 
 	// Create main container for form and help
 	mainContainer := tview.NewFlex().SetDirection(tview.FlexColumn)
@@ -92,11 +88,12 @@ func NewServerForm(mode ServerFormMode, original *domain.Server) *ServerForm {
 		pages:         tview.NewPages(),
 		tabBar:        tview.NewTextView().SetDynamicColors(true).SetTextAlign(tview.AlignCenter).SetRegions(true),
 		forms:         make(map[string]*tview.Form),
+		inputs:        make(map[string]*tview.InputField),
+		dropdowns:     make(map[string]*tview.DropDown),
 		mode:          mode,
 		original:      original,
 		validation:    NewValidationState(),
 		helpPanel:     helpPanel,
-		helpMode:      HelpModeNormal, // Show help panel by default
 		mainContainer: mainContainer,
 		tabs: []string{
 			"Basic",
@@ -122,12 +119,25 @@ func (sf *ServerForm) build() {
 	// Create header
 	sf.header = NewAppHeader(sf.version, sf.commit, RepoURL)
 
-	// Create forms for each tab
-	sf.createBasicForm()
-	sf.createConnectionForm()
-	sf.createForwardingForm()
-	sf.createAuthenticationForm()
-	sf.createAdvancedForm()
+	// Compute initial defaults once and build all 5 tab forms
+	defaults := sf.getDefaultValues()
+	sf.createBasicForm(defaults)
+	sf.createConnectionForm(defaults)
+	sf.createForwardingForm(defaults)
+	sf.createAuthenticationForm(defaults)
+	sf.createAdvancedForm(defaults)
+
+	// Bind tab mouse click handler once
+	sf.tabBar.SetHighlightedFunc(func(added, _, _ []string) {
+		for _, regionID := range added {
+			if len(regionID) > 4 && regionID[:4] == "tab_" {
+				idx := int(regionID[4] - '0')
+				if idx >= 0 && idx < len(sf.tabs) {
+					sf.switchToTab(sf.tabs[idx])
+				}
+			}
+		}
+	})
 
 	// Setup tab bar
 	sf.updateTabBar()
@@ -148,23 +158,18 @@ func (sf *ServerForm) build() {
 	// Responsive layout: hide help panel if window is too narrow
 	sf.lastLayoutWidth = -1
 	sf.mainContainer.SetDrawFunc(func(screen tcell.Screen, x, y, width, height int) (int, int, int, int) {
-		if width == sf.lastLayoutWidth && sf.helpMode == sf.lastLayoutHelpMode {
+		if width == sf.lastLayoutWidth {
 			return x, y, width, height
 		}
 		sf.lastLayoutWidth = width
-		sf.lastLayoutHelpMode = sf.helpMode
 
 		// Minimum width for showing help panel
-		minWidthForHelp := 120
+		const minWidthForHelp = 120
 
-		// Clear and rebuild only when width or help mode changes
 		sf.mainContainer.Clear()
-
-		if width < minWidthForHelp || sf.helpMode == HelpModeOff {
-			// Window too narrow or help is off - only show form
+		if width < minWidthForHelp {
 			sf.mainContainer.AddItem(sf.formPanel, 0, 1, true)
 		} else {
-			// Window wide enough - show both form and help
 			sf.mainContainer.AddItem(sf.formPanel, 0, 3, true)
 			sf.mainContainer.AddItem(sf.helpPanel, 0, 2, false)
 		}
@@ -172,22 +177,9 @@ func (sf *ServerForm) build() {
 		return x, y, width, height
 	})
 
-	// Update help separator width after Flex assigns the help panel's real bounds.
-	sf.lastHelpWidth = -1
-	sf.helpPanel.SetDrawFunc(func(screen tcell.Screen, x, y, width, height int) (int, int, int, int) {
-		innerX, innerY, innerWidth, innerHeight := sf.helpPanel.GetInnerRect()
-		if innerWidth != sf.lastHelpWidth {
-			sf.lastHelpWidth = innerWidth
-			sf.updateHelp(sf.currentField)
-		}
-		return innerX, innerY, innerWidth, innerHeight
-	})
-
 	// Initial setup
 	sf.mainContainer.AddItem(sf.formPanel, 0, 3, true)
-	if sf.helpMode != HelpModeOff {
-		sf.mainContainer.AddItem(sf.helpPanel, 0, 2, false)
-	}
+	sf.mainContainer.AddItem(sf.helpPanel, 0, 2, false)
 
 	// Create hint bar with same background as main screen's status bar
 	hintBar := tview.NewTextView().SetDynamicColors(true)
@@ -220,6 +212,9 @@ func (sf *ServerForm) build() {
 		}
 		return x, y, width, height
 	})
+
+	// Snapshot initial rendered form state for exact change detection
+	sf.initialData = sf.getFormData()
 }
 
 func (sf *ServerForm) titleForMode() string {
@@ -271,6 +266,10 @@ func (sf *ServerForm) determineDisplayMode(width int) string {
 	return "scroll"
 }
 
+func tabSeparator() string {
+	return colorText(CurrentTheme.DimText, "|") + " "
+}
+
 func (sf *ServerForm) renderTab(tab string, isCurrent bool, useAbbrev bool, index int) string {
 	tabName := tab
 	if useAbbrev {
@@ -278,9 +277,9 @@ func (sf *ServerForm) renderTab(tab string, isCurrent bool, useAbbrev bool, inde
 	}
 	regionID := fmt.Sprintf("tab_%d", index)
 	if isCurrent {
-		return fmt.Sprintf("[%q][black:white:b] %s [-:-:-][%q] ", regionID, tabName, "")
+		return fmt.Sprintf("[%q][%s:%s:b] %s [-:-:-][%q] ", regionID, CurrentTheme.TagText, CurrentTheme.TagBack, tabName, "")
 	}
-	return fmt.Sprintf("[%q][gray::u] %s [-:-:-][%q] ", regionID, tabName, "")
+	return fmt.Sprintf("[%q][%s::u] %s [-:-:-][%q] ", regionID, CurrentTheme.DimText, tabName, "")
 }
 
 func (sf *ServerForm) renderScrollableTabs(currentIdx, width int) string {
@@ -295,23 +294,24 @@ func (sf *ServerForm) renderScrollableTabs(currentIdx, width int) string {
 
 	// Add left scroll indicator
 	if currentIdx > 0 {
-		tabText = "[gray]◀ [-]"
+		tabText = colorText(CurrentTheme.DimText, "◀ ")
 	}
 
 	// Calculate range
 	start, end := sf.calculateVisibleRange(currentIdx, visibleCount, len(sf.tabs))
+	sep := tabSeparator()
 
 	// Render visible tabs
 	for i := start; i < end && i < len(sf.tabs); i++ {
 		tabText += sf.renderTab(sf.tabs[i], sf.tabs[i] == sf.currentTab, true, i)
 		if i < end-1 && i < len(sf.tabs)-1 {
-			tabText += tabSeparator
+			tabText += sep
 		}
 	}
 
 	// Add right scroll indicator
 	if currentIdx < len(sf.tabs)-1 {
-		tabText += " [gray]▶[-]"
+		tabText += " " + colorText(CurrentTheme.DimText, "▶")
 	}
 
 	return tabText
@@ -372,6 +372,7 @@ func (sf *ServerForm) updateTabBar() {
 	_ = height
 
 	displayMode := sf.determineDisplayMode(width)
+	sep := tabSeparator()
 
 	switch displayMode {
 	case "scroll":
@@ -381,7 +382,7 @@ func (sf *ServerForm) updateTabBar() {
 		for i, tab := range sf.tabs {
 			tabText += sf.renderTab(tab, tab == sf.currentTab, true, i)
 			if i < len(sf.tabs)-1 {
-				tabText += tabSeparator
+				tabText += sep
 			}
 		}
 	default: // "full"
@@ -389,27 +390,12 @@ func (sf *ServerForm) updateTabBar() {
 		for i, tab := range sf.tabs {
 			tabText += sf.renderTab(tab, tab == sf.currentTab, false, i)
 			if i < len(sf.tabs)-1 {
-				tabText += tabSeparator
+				tabText += sep
 			}
 		}
 	}
 
 	sf.tabBar.SetText(tabText)
-
-	// Set up mouse click handler using highlight regions
-	sf.tabBar.SetHighlightedFunc(func(added, removed, remaining []string) {
-		if len(added) > 0 {
-			// Extract tab index from region ID (format: "tab_0", "tab_1", etc)
-			for _, regionID := range added {
-				if len(regionID) > 4 && regionID[:4] == "tab_" {
-					idx := int(regionID[4] - '0')
-					if idx < len(sf.tabs) {
-						sf.switchToTab(sf.tabs[idx])
-					}
-				}
-			}
-		}
-	})
 }
 
 func (sf *ServerForm) switchToTab(tabName string) {
@@ -460,102 +446,59 @@ func (sf *ServerForm) prevTab() {
 
 // updateHelp updates the help panel with information for the given field
 func (sf *ServerForm) updateHelp(fieldName string) {
-	if sf.helpPanel == nil || sf.helpMode == HelpModeOff {
+	if sf.helpPanel == nil {
 		return
 	}
 
 	sf.currentField = fieldName
 	help := GetFieldHelp(fieldName)
 	if help == nil {
-		sf.helpPanel.SetText("[dim]No help available for this field[-]")
+		sf.helpPanel.SetText(colorText(CurrentTheme.DimText, "No help available for this field"))
 		return
 	}
 
-	var content string
-	if sf.helpMode == HelpModeCompact {
-		// Compact mode: single line
-		example := ""
-		if len(help.Examples) > 0 {
-			example = help.Examples[0]
-		}
-		content = fmt.Sprintf("[yellow]%s:[-] %s", help.Field, escapeForTview(help.Description))
-		if example != "" {
-			content += fmt.Sprintf(" [dim](e.g., %s)[-]", escapeForTview(example))
-		}
-	} else {
-		// Normal/Full mode: detailed help
-		content = sf.formatDetailedHelp(help)
-	}
-
-	sf.helpPanel.SetText(content)
-}
-
-// escapeForTview escapes special characters for tview display
-func escapeForTview(text string) string {
-	// Use tview's own Escape function to properly escape text
-	return tview.Escape(text)
+	sf.helpPanel.SetText(sf.formatDetailedHelp(help))
 }
 
 // formatDetailedHelp formats detailed help content for a field
 func (sf *ServerForm) formatDetailedHelp(help *FieldHelp) string {
 	var b strings.Builder
 
-	// Calculate separator width dynamically
-	// Get the actual width of the help panel if possible
-	separatorWidth := 40 // Default width
-	if sf.helpPanel != nil {
-		_, _, width, _ := sf.helpPanel.GetInnerRect()
-		if width > 0 {
-			separatorWidth = width // Fill entire width
-		}
-	}
-
 	// Title with field name and separator below
-	b.WriteString(fmt.Sprintf("[yellow::b]📖 %s[-::-]\n", help.Field))
-	b.WriteString("[#444444]" + strings.Repeat("─", separatorWidth) + "[-]\n\n")
+	b.WriteString(fmt.Sprintf("[%s::b]📖 %s[-:-:-]\n", CurrentTheme.Warning, tview.Escape(help.Field)))
+	b.WriteString(colorText(CurrentTheme.Separator, strings.Repeat("─", 32)) + "\n\n")
 
 	// Description - needs escaping as it might contain brackets
-	b.WriteString(fmt.Sprintf("%s\n\n", escapeForTview(help.Description)))
+	b.WriteString(fmt.Sprintf("%s\n\n", tview.Escape(help.Description)))
 
 	// Syntax - needs escaping as it often contains brackets like [user@]
 	if help.Syntax != "" {
-		b.WriteString("[cyan]Syntax:[-] ")
-		b.WriteString(fmt.Sprintf("%s\n\n", escapeForTview(help.Syntax)))
+		b.WriteString(colorText(CurrentTheme.Accent, "Syntax:") + " ")
+		b.WriteString(fmt.Sprintf("%s\n\n", tview.Escape(help.Syntax)))
 	}
 
 	// Examples - needs escaping as they might contain special characters
 	if len(help.Examples) > 0 {
-		b.WriteString("[cyan]Examples:[-]\n")
+		b.WriteString(colorText(CurrentTheme.Accent, "Examples:") + "\n")
 		for _, ex := range help.Examples {
-			b.WriteString(fmt.Sprintf("  • %s\n", escapeForTview(ex)))
+			b.WriteString(fmt.Sprintf("  • %s\n", tview.Escape(ex)))
 		}
 		b.WriteString("\n")
 	}
 
-	// Default value - already processed by formatDefaultValue, no additional escaping needed
 	if help.Default != "" {
-		b.WriteString(fmt.Sprintf("[dim]Default: %s[-]\n", help.Default))
+		b.WriteString(colorText(CurrentTheme.DimText, "Default: "+tview.Escape(help.Default)) + "\n")
 	}
 
-	// Version info - unlikely to contain brackets, but escape for safety
 	if help.Since != "" {
-		b.WriteString(fmt.Sprintf("[dim]Available since: %s[-]\n", escapeForTview(help.Since)))
+		b.WriteString(colorText(CurrentTheme.DimText, "Available since: "+tview.Escape(help.Since)) + "\n")
 	}
 
 	return b.String()
 }
 
-// Note: toggleHelp and rebuildLayout were removed due to hang issues
-// The help panel is now always visible on the right side
-
 func (sf *ServerForm) setupKeyboardShortcuts() {
 	sf.Flex.SetInputCapture(sf.handleFormShortcut)
-}
-
-// setupFormShortcuts sets up keyboard shortcuts for a form
-func (sf *ServerForm) setupFormShortcuts(form *tview.Form) {
-	form.SetCancelFunc(sf.handleCancel)
-	form.SetInputCapture(sf.handleFormShortcut)
 }
 
 func (sf *ServerForm) handleFormShortcut(event *tcell.EventKey) *tcell.EventKey {
@@ -640,17 +583,30 @@ func (sf *ServerForm) isInputFieldFocused() bool {
 	}
 }
 
+func defaultOptionLabel(defaultValue string) string {
+	return fmt.Sprintf("default [%s](%s)[-]", CurrentTheme.DimText, defaultValue)
+}
+
+func isDefaultOption(option string) bool {
+	if !strings.HasPrefix(option, "default ") {
+		return false
+	}
+	rest := option[len("default "):]
+	return (strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")")) ||
+		(strings.HasPrefix(rest, "[") && strings.Contains(rest, "](") && strings.HasSuffix(rest, ")[-]"))
+}
+
 // createOptionsWithDefault creates dropdown options with default value indicated
 func createOptionsWithDefault(fieldName string, baseOptions []string) []string {
-	defaultValue, hasDefault := sshDefaults[fieldName]
-	if !hasDefault {
-		return baseOptions
+	defaultValue := GetSSHFieldDefault(fieldName)
+	if defaultValue == "" {
+		return slices.Clone(baseOptions)
 	}
 
 	options := make([]string, len(baseOptions))
 	for i, opt := range baseOptions {
 		if opt == "" {
-			options[i] = fmt.Sprintf("default [gray](%s)[-]", defaultValue)
+			options[i] = defaultOptionLabel(defaultValue)
 		} else {
 			options[i] = opt
 		}
@@ -658,49 +614,41 @@ func createOptionsWithDefault(fieldName string, baseOptions []string) []string {
 	return options
 }
 
-// parseOptionValue extracts the actual value from an option (handles "default [gray](value)[-]" format)
+// parseOptionValue extracts the actual value from an option (handles "default [color](value)[-]" format)
 func parseOptionValue(option string) string {
-	// Check for colored default format
-	if strings.HasPrefix(option, "default [gray](") && strings.HasSuffix(option, ")[-]") {
-		return "" // Return empty string for default values
-	}
-	// Check for plain default format (backward compatibility)
-	if strings.HasPrefix(option, "default (") && strings.HasSuffix(option, ")") {
-		return "" // Return empty string for default values
+	if isDefaultOption(option) {
+		return ""
 	}
 	return option
 }
 
-// findOptionIndex finds the index of a value in options slice
-func (sf *ServerForm) findOptionIndex(options []string, value string) int {
-	// Empty value should match "default [gray](...)[-]" or "default (...)" option
+// findOptionIndex finds the index of a value in options slice, returning -1 if not found.
+func findOptionIndex(options []string, value string) int {
 	if value == "" {
 		for i, opt := range options {
-			if strings.HasPrefix(opt, "default [gray](") || strings.HasPrefix(opt, "default (") {
+			if opt == "" || isDefaultOption(opt) {
 				return i
 			}
 		}
+		return 0
 	}
 
-	// Look for exact match first
 	for i, opt := range options {
 		if strings.EqualFold(opt, value) {
 			return i
 		}
 	}
 
-	// Then look for options with descriptions (e.g., "none (-N)" matches "none")
+	// Match options with parenthesized descriptions (e.g., "none (-N)" matches "none")
 	for i, opt := range options {
-		// Extract the base value from options like "none (-N)"
-		if spaceIdx := strings.Index(opt, " "); spaceIdx > 0 {
-			baseOpt := opt[:spaceIdx]
-			if strings.EqualFold(baseOpt, value) {
+		if spaceIdx := strings.Index(opt, " "); spaceIdx > 0 && !isDefaultOption(opt) {
+			if strings.EqualFold(opt[:spaceIdx], value) {
 				return i
 			}
 		}
 	}
 
-	return 0 // Default to first option
+	return -1
 }
 
 // matchesSequence checks if all characters in pattern appear in sequence within text
@@ -974,18 +922,40 @@ func (sf *ServerForm) validateField(fieldName, value string) string {
 	return ""
 }
 
-// addDropDownWithHelp adds a dropdown field with help support
-func (sf *ServerForm) addDropDownWithHelp(form *tview.Form, label, fieldName string, options []string, initialOption int) {
+func addSectionHeader(form *tview.Form, title string) {
+	form.AddTextView("\n"+colorText(CurrentTheme.Warning, "▶ "+title), "", 0, 1, true, false)
+}
+
+func (sf *ServerForm) finishTabForm(tabName string, form *tview.Form, visible bool) {
+	form.AddButton("Save", func() { sf.handleSave() })
+	form.AddButton("Cancel", sf.handleCancel)
+	form.SetCancelFunc(sf.handleCancel)
+	sf.forms[tabName] = form
+	sf.pages.AddPage(tabName, form, true, visible)
+}
+
+// addDropDownWithHelp adds a dropdown field with help support and preserves unknown valid values.
+func (sf *ServerForm) addDropDownWithHelp(form *tview.Form, label, fieldName string, baseOptions []string, currentValue string) {
+	options := createOptionsWithDefault(fieldName, baseOptions)
+	idx := findOptionIndex(options, currentValue)
+	if currentValue != "" && idx == -1 {
+		options = append(options, currentValue)
+		idx = len(options) - 1
+	}
+	if idx < 0 {
+		idx = 0
+	}
+
 	dropdown := tview.NewDropDown().
 		SetLabel(label).
 		SetOptions(options, nil).
-		SetCurrentOption(initialOption)
+		SetCurrentOption(idx)
 
-	// Add focus handler to show help
 	dropdown.SetFocusFunc(func() {
 		sf.updateHelp(fieldName)
 	})
 
+	sf.dropdowns[fieldName] = dropdown
 	form.AddFormItem(dropdown)
 }
 
@@ -1000,18 +970,17 @@ func (sf *ServerForm) addInputFieldWithHelp(form *tview.Form, label, fieldName, 
 		field.SetPlaceholder(placeholder)
 	}
 
-	// Add focus handler to show help
 	field.SetFocusFunc(func() {
 		sf.updateHelp(fieldName)
 	})
 
+	sf.inputs[fieldName] = field
 	form.AddFormItem(field)
 	return field
 }
 
 // addValidatedInputField adds an input field with real-time validation
 func (sf *ServerForm) addValidatedInputField(form *tview.Form, label, fieldName, defaultValue string, width int, placeholder string) *tview.InputField {
-	// Store the original label without color tags
 	originalLabel := label
 
 	field := tview.NewInputField().
@@ -1023,27 +992,19 @@ func (sf *ServerForm) addValidatedInputField(form *tview.Form, label, fieldName,
 		field.SetPlaceholder(placeholder)
 	}
 
-	// Add change handler for real-time validation
 	field.SetChangedFunc(func(text string) {
 		if err := sf.validateField(fieldName, text); err != "" {
-			// Show error in the label with red color
-			field.SetLabel(fmt.Sprintf("[red]%s[-]", originalLabel))
+			field.SetLabel(colorText(CurrentTheme.Error, originalLabel))
 		} else {
-			// Clear error indication, restore original label
 			field.SetLabel(originalLabel)
 		}
 	})
 
-	// Add focus handler to show help
 	field.SetFocusFunc(func() {
 		sf.updateHelp(fieldName)
 	})
 
-	// Validate on blur (when field loses focus)
-	field.SetFinishedFunc(func(key tcell.Key) {
-		sf.validateField(fieldName, field.GetText())
-	})
-
+	sf.inputs[fieldName] = field
 	form.AddFormItem(field)
 	return field
 }
@@ -1092,371 +1053,168 @@ func (sf *ServerForm) validateAllFields() bool {
 
 // getDefaultValues returns default form values based on mode
 func (sf *ServerForm) getDefaultValues() ServerFormData {
-	if sf.original != nil {
-		portText := ""
-		if sf.original.Port > 0 {
-			portText = fmt.Sprint(sf.original.Port)
-		}
-		return ServerFormData{
-			Alias:                sf.original.Alias,
-			Host:                 sf.original.Host,
-			User:                 sf.original.User,
-			Port:                 portText,
-			Key:                  strings.Join(sf.original.IdentityFiles, ", "),
-			Tags:                 strings.Join(sf.original.Tags, ", "),
-			ProxyJump:            sf.original.ProxyJump,
-			ProxyCommand:         sf.original.ProxyCommand,
-			RemoteCommand:        sf.original.RemoteCommand,
-			RequestTTY:           sf.original.RequestTTY,
-			SessionType:          sf.original.SessionType,
-			ConnectTimeout:       sf.original.ConnectTimeout,
-			ConnectionAttempts:   sf.original.ConnectionAttempts,
-			BindAddress:          sf.original.BindAddress,
-			BindInterface:        sf.original.BindInterface,
-			AddressFamily:        sf.original.AddressFamily,
-			ExitOnForwardFailure: sf.original.ExitOnForwardFailure,
-			IPQoS:                sf.original.IPQoS,
-			// Hostname canonicalization
-			CanonicalizeHostname:        sf.original.CanonicalizeHostname,
-			CanonicalDomains:            sf.original.CanonicalDomains,
-			CanonicalizeFallbackLocal:   sf.original.CanonicalizeFallbackLocal,
-			CanonicalizeMaxDots:         sf.original.CanonicalizeMaxDots,
-			CanonicalizePermittedCNAMEs: sf.original.CanonicalizePermittedCNAMEs,
-			GatewayPorts:                sf.original.GatewayPorts,
-			LocalForward:                strings.Join(sf.original.LocalForward, ", "),
-			RemoteForward:               strings.Join(sf.original.RemoteForward, ", "),
-			DynamicForward:              strings.Join(sf.original.DynamicForward, ", "),
-			ClearAllForwardings:         sf.original.ClearAllForwardings,
-			// Public key
-			PubkeyAuthentication: sf.original.PubkeyAuthentication,
-			IdentitiesOnly:       sf.original.IdentitiesOnly,
-			// SSH Agent
-			AddKeysToAgent: sf.original.AddKeysToAgent,
-			IdentityAgent:  sf.original.IdentityAgent,
-			// Password & Interactive
-			PasswordAuthentication:       sf.original.PasswordAuthentication,
-			KbdInteractiveAuthentication: sf.original.KbdInteractiveAuthentication,
-			NumberOfPasswordPrompts:      sf.original.NumberOfPasswordPrompts,
-			// Advanced
-			PreferredAuthentications:    sf.original.PreferredAuthentications,
-			ForwardAgent:                sf.original.ForwardAgent,
-			ForwardX11:                  sf.original.ForwardX11,
-			ForwardX11Trusted:           sf.original.ForwardX11Trusted,
-			ControlMaster:               sf.original.ControlMaster,
-			ControlPath:                 sf.original.ControlPath,
-			ControlPersist:              sf.original.ControlPersist,
-			ServerAliveInterval:         sf.original.ServerAliveInterval,
-			ServerAliveCountMax:         sf.original.ServerAliveCountMax,
-			Compression:                 sf.original.Compression,
-			TCPKeepAlive:                sf.original.TCPKeepAlive,
-			BatchMode:                   sf.original.BatchMode,
-			StrictHostKeyChecking:       sf.original.StrictHostKeyChecking,
-			CheckHostIP:                 sf.original.CheckHostIP,
-			FingerprintHash:             sf.original.FingerprintHash,
-			UserKnownHostsFile:          sf.original.UserKnownHostsFile,
-			HostKeyAlgorithms:           sf.original.HostKeyAlgorithms,
-			PubkeyAcceptedAlgorithms:    sf.original.PubkeyAcceptedAlgorithms,
-			HostbasedAcceptedAlgorithms: sf.original.HostbasedAcceptedAlgorithms,
-			MACs:                        sf.original.MACs,
-			Ciphers:                     sf.original.Ciphers,
-			KexAlgorithms:               sf.original.KexAlgorithms,
-			VerifyHostKeyDNS:            sf.original.VerifyHostKeyDNS,
-			UpdateHostKeys:              sf.original.UpdateHostKeys,
-			HashKnownHosts:              sf.original.HashKnownHosts,
-			VisualHostKey:               sf.original.VisualHostKey,
-			LocalCommand:                sf.original.LocalCommand,
-			PermitLocalCommand:          sf.original.PermitLocalCommand,
-			EscapeChar:                  sf.original.EscapeChar,
-			SendEnv:                     strings.Join(sf.original.SendEnv, ", "),
-			SetEnv:                      strings.Join(sf.original.SetEnv, ", "),
-			LogLevel:                    sf.original.LogLevel,
-		}
+	if sf.original == nil {
+		return ServerFormData{}
 	}
-	// For new servers, use empty values instead of SSH defaults
-	// SSH defaults will be applied by the SSH client if values are not specified
+	portText := ""
+	if sf.original.Port > 0 {
+		portText = fmt.Sprint(sf.original.Port)
+	}
 	return ServerFormData{
-		Alias: "", // Explicitly empty for new servers
-		Host:  "", // Explicitly empty for new servers
-		User:  "", // Empty for new servers (SSH will use current username)
-		Port:  "", // Empty for new servers (inherit SSH/Host * default)
-		Key:   "", // Empty for new servers (SSH will try default keys)
-		Tags:  "",
-
-		// All other fields should be empty for new servers
-		// The SSH client will use its defaults when these are not specified
-		ProxyJump:            "",
-		ProxyCommand:         "",
-		RemoteCommand:        "",
-		RequestTTY:           "",
-		SessionType:          "",
-		ConnectTimeout:       "",
-		ConnectionAttempts:   "",
-		BindAddress:          "",
-		BindInterface:        "",
-		AddressFamily:        "",
-		ExitOnForwardFailure: "",
-		IPQoS:                "",
-
+		Alias:                sf.original.Alias,
+		Host:                 sf.original.Host,
+		User:                 sf.original.User,
+		Port:                 portText,
+		Key:                  strings.Join(sf.original.IdentityFiles, ", "),
+		Tags:                 strings.Join(sf.original.Tags, ", "),
+		ProxyJump:            sf.original.ProxyJump,
+		ProxyCommand:         sf.original.ProxyCommand,
+		RemoteCommand:        sf.original.RemoteCommand,
+		RequestTTY:           sf.original.RequestTTY,
+		SessionType:          sf.original.SessionType,
+		ConnectTimeout:       sf.original.ConnectTimeout,
+		ConnectionAttempts:   sf.original.ConnectionAttempts,
+		BindAddress:          sf.original.BindAddress,
+		BindInterface:        sf.original.BindInterface,
+		AddressFamily:        sf.original.AddressFamily,
+		ExitOnForwardFailure: sf.original.ExitOnForwardFailure,
+		IPQoS:                sf.original.IPQoS,
 		// Hostname canonicalization
-		CanonicalizeHostname:        "",
-		CanonicalDomains:            "",
-		CanonicalizeFallbackLocal:   "",
-		CanonicalizeMaxDots:         "",
-		CanonicalizePermittedCNAMEs: "",
-
-		// Port forwarding
-		LocalForward:        "",
-		RemoteForward:       "",
-		DynamicForward:      "",
-		ClearAllForwardings: "",
-		GatewayPorts:        "",
-
-		// Authentication
-		PubkeyAuthentication:         "",
-		IdentitiesOnly:               "",
-		AddKeysToAgent:               "",
-		IdentityAgent:                "",
-		PasswordAuthentication:       "",
-		KbdInteractiveAuthentication: "",
-		NumberOfPasswordPrompts:      "",
-		PreferredAuthentications:     "",
-		PubkeyAcceptedAlgorithms:     "",
-		HostbasedAcceptedAlgorithms:  "",
-
-		// Forwarding
-		ForwardAgent:      "",
-		ForwardX11:        "",
-		ForwardX11Trusted: "",
-
-		// Multiplexing
-		ControlMaster:  "",
-		ControlPath:    "",
-		ControlPersist: "",
-
-		// Keep-alive
-		ServerAliveInterval: "",
-		ServerAliveCountMax: "",
-		TCPKeepAlive:        "",
-
-		// Connection
-		Compression: "",
-		BatchMode:   "",
-
-		// Security
-		StrictHostKeyChecking: "",
-		CheckHostIP:           "",
-		FingerprintHash:       "",
-		UserKnownHostsFile:    "",
-		HostKeyAlgorithms:     "",
-		MACs:                  "",
-		Ciphers:               "",
-		KexAlgorithms:         "",
-		VerifyHostKeyDNS:      "",
-		UpdateHostKeys:        "",
-		HashKnownHosts:        "",
-		VisualHostKey:         "",
-
-		// Command execution
-		LocalCommand:       "",
-		PermitLocalCommand: "",
-		EscapeChar:         "",
-
-		// Environment
-		SendEnv: "",
-		SetEnv:  "",
-
-		// Debugging
-		LogLevel: "",
+		CanonicalizeHostname:        sf.original.CanonicalizeHostname,
+		CanonicalDomains:            sf.original.CanonicalDomains,
+		CanonicalizeFallbackLocal:   sf.original.CanonicalizeFallbackLocal,
+		CanonicalizeMaxDots:         sf.original.CanonicalizeMaxDots,
+		CanonicalizePermittedCNAMEs: sf.original.CanonicalizePermittedCNAMEs,
+		GatewayPorts:                sf.original.GatewayPorts,
+		LocalForward:                strings.Join(sf.original.LocalForward, ", "),
+		RemoteForward:               strings.Join(sf.original.RemoteForward, ", "),
+		DynamicForward:              strings.Join(sf.original.DynamicForward, ", "),
+		ClearAllForwardings:         sf.original.ClearAllForwardings,
+		// Public key
+		PubkeyAuthentication: sf.original.PubkeyAuthentication,
+		IdentitiesOnly:       sf.original.IdentitiesOnly,
+		// SSH Agent
+		AddKeysToAgent: sf.original.AddKeysToAgent,
+		IdentityAgent:  sf.original.IdentityAgent,
+		// Password & Interactive
+		PasswordAuthentication:       sf.original.PasswordAuthentication,
+		KbdInteractiveAuthentication: sf.original.KbdInteractiveAuthentication,
+		NumberOfPasswordPrompts:      sf.original.NumberOfPasswordPrompts,
+		// Advanced
+		PreferredAuthentications:    sf.original.PreferredAuthentications,
+		ForwardAgent:                sf.original.ForwardAgent,
+		ForwardX11:                  sf.original.ForwardX11,
+		ForwardX11Trusted:           sf.original.ForwardX11Trusted,
+		ControlMaster:               sf.original.ControlMaster,
+		ControlPath:                 sf.original.ControlPath,
+		ControlPersist:              sf.original.ControlPersist,
+		ServerAliveInterval:         sf.original.ServerAliveInterval,
+		ServerAliveCountMax:         sf.original.ServerAliveCountMax,
+		Compression:                 sf.original.Compression,
+		TCPKeepAlive:                sf.original.TCPKeepAlive,
+		BatchMode:                   sf.original.BatchMode,
+		StrictHostKeyChecking:       sf.original.StrictHostKeyChecking,
+		CheckHostIP:                 sf.original.CheckHostIP,
+		FingerprintHash:             sf.original.FingerprintHash,
+		UserKnownHostsFile:          sf.original.UserKnownHostsFile,
+		HostKeyAlgorithms:           sf.original.HostKeyAlgorithms,
+		PubkeyAcceptedAlgorithms:    sf.original.PubkeyAcceptedAlgorithms,
+		HostbasedAcceptedAlgorithms: sf.original.HostbasedAcceptedAlgorithms,
+		MACs:                        sf.original.MACs,
+		Ciphers:                     sf.original.Ciphers,
+		KexAlgorithms:               sf.original.KexAlgorithms,
+		VerifyHostKeyDNS:            sf.original.VerifyHostKeyDNS,
+		UpdateHostKeys:              sf.original.UpdateHostKeys,
+		HashKnownHosts:              sf.original.HashKnownHosts,
+		VisualHostKey:               sf.original.VisualHostKey,
+		LocalCommand:                sf.original.LocalCommand,
+		PermitLocalCommand:          sf.original.PermitLocalCommand,
+		EscapeChar:                  sf.original.EscapeChar,
+		SendEnv:                     strings.Join(sf.original.SendEnv, ", "),
+		SetEnv:                      formatSetEnvList(sf.original.SetEnv),
+		LogLevel:                    sf.original.LogLevel,
 	}
 }
 
 // createBasicForm creates the Basic configuration tab
-func (sf *ServerForm) createBasicForm() {
+func (sf *ServerForm) createBasicForm(defaultValues ServerFormData) {
 	form := tview.NewForm()
-	defaultValues := sf.getDefaultValues()
 
-	// Add validated input fields
 	sf.addValidatedInputField(form, "Alias:", "Alias", defaultValues.Alias, 20, GetFieldPlaceholder("Alias"))
 	sf.addValidatedInputField(form, "Host/IP:", "Host", defaultValues.Host, 20, GetFieldPlaceholder("Host"))
 	sf.addValidatedInputField(form, "User:", "User", defaultValues.User, 20, GetFieldPlaceholder("User"))
 	sf.addValidatedInputField(form, "Port:", "Port", defaultValues.Port, 20, GetFieldPlaceholder("Port"))
 
-	// Keys field with autocomplete
 	keysField := sf.addValidatedInputField(form, "Keys:", "Keys", defaultValues.Key, 40, GetFieldPlaceholder("Keys"))
 	keysField.SetAutocompleteFunc(sf.createSSHKeyAutocomplete())
 
-	// Tags field
 	sf.addValidatedInputField(form, "Tags:", "Tags", defaultValues.Tags, 30, GetFieldPlaceholder("Tags"))
 
-	// Add save and cancel buttons
-	form.AddButton("Save", sf.handleSaveButton)
-	form.AddButton("Cancel", sf.handleCancel)
-
-	// Set up form-level input capture for shortcuts
-	sf.setupFormShortcuts(form)
-
-	sf.forms["Basic"] = form
-	sf.pages.AddPage("Basic", form, true, true)
+	sf.finishTabForm("Basic", form, true)
 }
 
 // createConnectionForm creates the Connection & Proxy tab
-func (sf *ServerForm) createConnectionForm() {
+func (sf *ServerForm) createConnectionForm(defaultValues ServerFormData) {
 	form := tview.NewForm()
-	defaultValues := sf.getDefaultValues()
 
-	form.AddTextView("\n[yellow]▶ Proxy & Command[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Proxy & Command")
 	sf.addInputFieldWithHelp(form, "ProxyJump:", "ProxyJump", defaultValues.ProxyJump, 40, GetFieldPlaceholder("ProxyJump"))
 	sf.addInputFieldWithHelp(form, "ProxyCommand:", "ProxyCommand", defaultValues.ProxyCommand, 40, GetFieldPlaceholder("ProxyCommand"))
 	sf.addInputFieldWithHelp(form, "RemoteCommand:", "RemoteCommand", defaultValues.RemoteCommand, 40, GetFieldPlaceholder("RemoteCommand"))
+	sf.addDropDownWithHelp(form, "RequestTTY:", "RequestTTY", []string{"", "yes", "no", "force", "auto"}, defaultValues.RequestTTY)
+	sf.addDropDownWithHelp(form, "SessionType:", "SessionType", []string{"", "none (-N)", "subsystem (-s)", "default"}, defaultValues.SessionType)
 
-	// RequestTTY dropdown
-	requestTTYOptions := createOptionsWithDefault("RequestTTY", []string{"", "yes", "no", "force", "auto"})
-	requestTTYIndex := sf.findOptionIndex(requestTTYOptions, defaultValues.RequestTTY)
-	sf.addDropDownWithHelp(form, "RequestTTY:", "RequestTTY", requestTTYOptions, requestTTYIndex)
-
-	// SessionType dropdown (OpenSSH 8.7+)
-	sessionTypeOptions := createOptionsWithDefault("SessionType", []string{"", "none (-N)", "subsystem (-s)", "default"})
-	sessionTypeIndex := sf.findOptionIndex(sessionTypeOptions, defaultValues.SessionType)
-	sf.addDropDownWithHelp(form, "SessionType:", "SessionType", sessionTypeOptions, sessionTypeIndex)
-
-	form.AddTextView("\n[yellow]▶ Connection Settings[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Connection Settings")
 	sf.addValidatedInputField(form, "ConnectTimeout:", "ConnectTimeout", defaultValues.ConnectTimeout, 10, GetFieldPlaceholder("ConnectTimeout"))
 	sf.addValidatedInputField(form, "ConnectionAttempts:", "ConnectionAttempts", defaultValues.ConnectionAttempts, 10, GetFieldPlaceholder("ConnectionAttempts"))
 	sf.addValidatedInputField(form, "IPQoS:", "IPQoS", defaultValues.IPQoS, 20, GetFieldPlaceholder("IPQoS"))
+	sf.addDropDownWithHelp(form, "BatchMode:", "BatchMode", []string{"", "yes", "no"}, defaultValues.BatchMode)
 
-	// BatchMode dropdown (moved from Keep-Alive)
-	batchModeOptions := createOptionsWithDefault("BatchMode", []string{"", "yes", "no"})
-	batchModeIndex := sf.findOptionIndex(batchModeOptions, defaultValues.BatchMode)
-	sf.addDropDownWithHelp(form, "BatchMode:", "BatchMode", batchModeOptions, batchModeIndex)
-
-	form.AddTextView("\n[yellow]▶ Bind Options[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Bind Options")
 	sf.addValidatedInputField(form, "BindAddress:", "BindAddress", defaultValues.BindAddress, 40, GetFieldPlaceholder("BindAddress"))
-
-	// BindInterface dropdown with available network interfaces.
-	// Keep any prefilled/imported interface even if it is not currently active locally.
 	interfaceOptions := append([]string{""}, GetNetworkInterfaces()...)
-	if defaultValues.BindInterface != "" {
-		found := false
-		for _, opt := range interfaceOptions {
-			if strings.EqualFold(opt, defaultValues.BindInterface) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			interfaceOptions = append(interfaceOptions, defaultValues.BindInterface)
-		}
-	}
-	bindInterfaceIndex := sf.findOptionIndex(interfaceOptions, defaultValues.BindInterface)
-	sf.addDropDownWithHelp(form, "BindInterface:", "BindInterface", interfaceOptions, bindInterfaceIndex)
+	sf.addDropDownWithHelp(form, "BindInterface:", "BindInterface", interfaceOptions, defaultValues.BindInterface)
+	sf.addDropDownWithHelp(form, "AddressFamily:", "AddressFamily", []string{"", "any", "inet", "inet6"}, defaultValues.AddressFamily)
 
-	// AddressFamily dropdown
-	addressFamilyOptions := createOptionsWithDefault("AddressFamily", []string{"", "any", "inet", "inet6"})
-	addressFamilyIndex := sf.findOptionIndex(addressFamilyOptions, defaultValues.AddressFamily)
-	sf.addDropDownWithHelp(form, "AddressFamily:", "AddressFamily", addressFamilyOptions, addressFamilyIndex)
-
-	form.AddTextView("\n[yellow]▶ Hostname Canonicalization[-]", "", 0, 1, true, false)
-
-	// CanonicalizeHostname dropdown
-	canonicalizeOptions := createOptionsWithDefault("CanonicalizeHostname", []string{"", "yes", "no", "always"})
-	canonicalizeIndex := sf.findOptionIndex(canonicalizeOptions, defaultValues.CanonicalizeHostname)
-	sf.addDropDownWithHelp(form, "CanonicalizeHostname:", "CanonicalizeHostname", canonicalizeOptions, canonicalizeIndex)
-
+	addSectionHeader(form, "Hostname Canonicalization")
+	sf.addDropDownWithHelp(form, "CanonicalizeHostname:", "CanonicalizeHostname", []string{"", "yes", "no", "always"}, defaultValues.CanonicalizeHostname)
 	sf.addInputFieldWithHelp(form, "CanonicalDomains:", "CanonicalDomains", defaultValues.CanonicalDomains, 40, GetFieldPlaceholder("CanonicalDomains"))
-
-	// CanonicalizeFallbackLocal dropdown
-	fallbackOptions := createOptionsWithDefault("CanonicalizeFallbackLocal", []string{"", "yes", "no"})
-	fallbackIndex := sf.findOptionIndex(fallbackOptions, defaultValues.CanonicalizeFallbackLocal)
-	sf.addDropDownWithHelp(form, "CanonicalizeFallbackLocal:", "CanonicalizeFallbackLocal", fallbackOptions, fallbackIndex)
-
+	sf.addDropDownWithHelp(form, "CanonicalizeFallbackLocal:", "CanonicalizeFallbackLocal", []string{"", "yes", "no"}, defaultValues.CanonicalizeFallbackLocal)
 	sf.addValidatedInputField(form, "CanonicalizeMaxDots:", "CanonicalizeMaxDots", defaultValues.CanonicalizeMaxDots, 10, GetFieldPlaceholder("CanonicalizeMaxDots"))
-
 	sf.addInputFieldWithHelp(form, "CanonicalizePermittedCNAMEs:", "CanonicalizePermittedCNAMEs", defaultValues.CanonicalizePermittedCNAMEs, 40, GetFieldPlaceholder("CanonicalizePermittedCNAMEs"))
 
-	form.AddTextView("\n[yellow]▶ Keep-Alive[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Keep-Alive")
 	sf.addValidatedInputField(form, "ServerAliveInterval:", "ServerAliveInterval", defaultValues.ServerAliveInterval, 10, GetFieldPlaceholder("ServerAliveInterval"))
 	sf.addValidatedInputField(form, "ServerAliveCountMax:", "ServerAliveCountMax", defaultValues.ServerAliveCountMax, 10, GetFieldPlaceholder("ServerAliveCountMax"))
+	sf.addDropDownWithHelp(form, "Compression:", "Compression", []string{"", "yes", "no"}, defaultValues.Compression)
+	sf.addDropDownWithHelp(form, "TCPKeepAlive:", "TCPKeepAlive", []string{"", "yes", "no"}, defaultValues.TCPKeepAlive)
 
-	// Compression dropdown
-	compressionOptions := createOptionsWithDefault("Compression", []string{"", "yes", "no"})
-	compressionIndex := sf.findOptionIndex(compressionOptions, defaultValues.Compression)
-	sf.addDropDownWithHelp(form, "Compression:", "Compression", compressionOptions, compressionIndex)
-
-	// TCPKeepAlive dropdown
-	tcpKeepAliveOptions := createOptionsWithDefault("TCPKeepAlive", []string{"", "yes", "no"})
-	tcpKeepAliveIndex := sf.findOptionIndex(tcpKeepAliveOptions, defaultValues.TCPKeepAlive)
-	sf.addDropDownWithHelp(form, "TCPKeepAlive:", "TCPKeepAlive", tcpKeepAliveOptions, tcpKeepAliveIndex)
-
-	form.AddTextView("\n[yellow]▶ Multiplexing[-]", "", 0, 1, true, false)
-	// ControlMaster dropdown
-	controlMasterOptions := createOptionsWithDefault("ControlMaster", []string{"", "yes", "no", "auto", "ask", "autoask"})
-	controlMasterIndex := sf.findOptionIndex(controlMasterOptions, defaultValues.ControlMaster)
-	sf.addDropDownWithHelp(form, "ControlMaster:", "ControlMaster", controlMasterOptions, controlMasterIndex)
+	addSectionHeader(form, "Multiplexing")
+	sf.addDropDownWithHelp(form, "ControlMaster:", "ControlMaster", []string{"", "yes", "no", "auto", "ask", "autoask"}, defaultValues.ControlMaster)
 	sf.addInputFieldWithHelp(form, "ControlPath:", "ControlPath", defaultValues.ControlPath, 40, GetFieldPlaceholder("ControlPath"))
 	sf.addInputFieldWithHelp(form, "ControlPersist:", "ControlPersist", defaultValues.ControlPersist, 20, GetFieldPlaceholder("ControlPersist"))
 
-	// Add save and cancel buttons
-	form.AddButton("Save", sf.handleSaveButton)
-	form.AddButton("Cancel", sf.handleCancel)
-
-	// Set up form-level input capture for shortcuts
-	sf.setupFormShortcuts(form)
-
-	sf.forms["Connection"] = form
-	sf.pages.AddPage("Connection", form, true, false)
+	sf.finishTabForm("Connection", form, false)
 }
 
 // createForwardingForm creates the Port Forwarding tab
-func (sf *ServerForm) createForwardingForm() {
+func (sf *ServerForm) createForwardingForm(defaultValues ServerFormData) {
 	form := tview.NewForm()
-	defaultValues := sf.getDefaultValues()
 
-	form.AddTextView("\n[yellow]▶ Port Forwarding[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Port Forwarding")
 	sf.addValidatedInputField(form, "LocalForward:", "LocalForward", defaultValues.LocalForward, 40, GetFieldPlaceholder("LocalForward"))
 	sf.addValidatedInputField(form, "RemoteForward:", "RemoteForward", defaultValues.RemoteForward, 40, GetFieldPlaceholder("RemoteForward"))
 	sf.addValidatedInputField(form, "DynamicForward:", "DynamicForward", defaultValues.DynamicForward, 40, GetFieldPlaceholder("DynamicForward"))
+	sf.addDropDownWithHelp(form, "ClearAllForwardings:", "ClearAllForwardings", []string{"", "yes", "no"}, defaultValues.ClearAllForwardings)
+	sf.addDropDownWithHelp(form, "ExitOnForwardFailure:", "ExitOnForwardFailure", []string{"", "yes", "no"}, defaultValues.ExitOnForwardFailure)
+	sf.addDropDownWithHelp(form, "GatewayPorts:", "GatewayPorts", []string{"", "yes", "no", "clientspecified"}, defaultValues.GatewayPorts)
 
-	// ClearAllForwardings dropdown
-	clearAllForwardingsOptions := createOptionsWithDefault("ClearAllForwardings", []string{"", "yes", "no"})
-	clearAllForwardingsIndex := sf.findOptionIndex(clearAllForwardingsOptions, defaultValues.ClearAllForwardings)
-	sf.addDropDownWithHelp(form, "ClearAllForwardings:", "ClearAllForwardings", clearAllForwardingsOptions, clearAllForwardingsIndex)
+	addSectionHeader(form, "Agent & X11 Forwarding")
+	sf.addDropDownWithHelp(form, "ForwardAgent:", "ForwardAgent", []string{"", "yes", "no"}, defaultValues.ForwardAgent)
+	sf.addDropDownWithHelp(form, "ForwardX11:", "ForwardX11", []string{"", "yes", "no"}, defaultValues.ForwardX11)
+	sf.addDropDownWithHelp(form, "ForwardX11Trusted:", "ForwardX11Trusted", []string{"", "yes", "no"}, defaultValues.ForwardX11Trusted)
 
-	// ExitOnForwardFailure dropdown
-	exitOnForwardFailureOptions := createOptionsWithDefault("ExitOnForwardFailure", []string{"", "yes", "no"})
-	exitOnForwardFailureIndex := sf.findOptionIndex(exitOnForwardFailureOptions, defaultValues.ExitOnForwardFailure)
-	sf.addDropDownWithHelp(form, "ExitOnForwardFailure:", "ExitOnForwardFailure", exitOnForwardFailureOptions, exitOnForwardFailureIndex)
-
-	// GatewayPorts dropdown
-	gatewayPortsOptions := createOptionsWithDefault("GatewayPorts", []string{"", "yes", "no", "clientspecified"})
-	gatewayPortsIndex := sf.findOptionIndex(gatewayPortsOptions, defaultValues.GatewayPorts)
-	sf.addDropDownWithHelp(form, "GatewayPorts:", "GatewayPorts", gatewayPortsOptions, gatewayPortsIndex)
-
-	form.AddTextView("\n[yellow]▶ Agent & X11 Forwarding[-]", "", 0, 1, true, false)
-
-	// ForwardAgent dropdown
-	forwardAgentOptions := createOptionsWithDefault("ForwardAgent", []string{"", "yes", "no"})
-	forwardAgentIndex := sf.findOptionIndex(forwardAgentOptions, defaultValues.ForwardAgent)
-	sf.addDropDownWithHelp(form, "ForwardAgent:", "ForwardAgent", forwardAgentOptions, forwardAgentIndex)
-
-	// ForwardX11 dropdown
-	forwardX11Options := createOptionsWithDefault("ForwardX11", []string{"", "yes", "no"})
-	forwardX11Index := sf.findOptionIndex(forwardX11Options, defaultValues.ForwardX11)
-	sf.addDropDownWithHelp(form, "ForwardX11:", "ForwardX11", forwardX11Options, forwardX11Index)
-
-	// ForwardX11Trusted dropdown
-	forwardX11TrustedOptions := createOptionsWithDefault("ForwardX11Trusted", []string{"", "yes", "no"})
-	forwardX11TrustedIndex := sf.findOptionIndex(forwardX11TrustedOptions, defaultValues.ForwardX11Trusted)
-	sf.addDropDownWithHelp(form, "ForwardX11Trusted:", "ForwardX11Trusted", forwardX11TrustedOptions, forwardX11TrustedIndex)
-
-	// Add save and cancel buttons
-	form.AddButton("Save", sf.handleSaveButton)
-	form.AddButton("Cancel", sf.handleCancel)
-
-	// Set up form-level input capture for shortcuts
-	sf.setupFormShortcuts(form)
-
-	sf.forms["Forwarding"] = form
-	sf.pages.AddPage("Forwarding", form, true, false)
+	sf.finishTabForm("Forwarding", form, false)
 }
 
 // Algorithm suggestions for autocomplete
@@ -1521,168 +1279,76 @@ var (
 )
 
 // createAuthenticationForm creates the Authentication tab
-func (sf *ServerForm) createAuthenticationForm() {
+func (sf *ServerForm) createAuthenticationForm(defaultValues ServerFormData) {
 	form := tview.NewForm()
-	defaultValues := sf.getDefaultValues()
 
-	// Most common: Public key authentication
-	form.AddTextView("\n[yellow]▶ Public Key Authentication[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Public Key Authentication")
+	sf.addDropDownWithHelp(form, "PubkeyAuthentication:", "PubkeyAuthentication", []string{"", "yes", "no"}, defaultValues.PubkeyAuthentication)
+	sf.addDropDownWithHelp(form, "IdentitiesOnly:", "IdentitiesOnly", []string{"", "yes", "no"}, defaultValues.IdentitiesOnly)
 
-	// PubkeyAuthentication dropdown
-	pubkeyOptions := createOptionsWithDefault("PubkeyAuthentication", []string{"", "yes", "no"})
-	pubkeyIndex := sf.findOptionIndex(pubkeyOptions, defaultValues.PubkeyAuthentication)
-	sf.addDropDownWithHelp(form, "PubkeyAuthentication:", "PubkeyAuthentication", pubkeyOptions, pubkeyIndex)
-
-	// IdentitiesOnly dropdown - controls whether to use only specified identity files
-	identitiesOnlyOptions := createOptionsWithDefault("IdentitiesOnly", []string{"", "yes", "no"})
-	identitiesOnlyIndex := sf.findOptionIndex(identitiesOnlyOptions, defaultValues.IdentitiesOnly)
-	sf.addDropDownWithHelp(form, "IdentitiesOnly:", "IdentitiesOnly", identitiesOnlyOptions, identitiesOnlyIndex)
-
-	// SSH Agent settings
-	form.AddTextView("\n[yellow]▶ SSH Agent[-]", "", 0, 1, true, false)
-
-	// AddKeysToAgent dropdown
-	addKeysOptions := createOptionsWithDefault("AddKeysToAgent", []string{"", "yes", "no", "ask", "confirm"})
-	addKeysIndex := sf.findOptionIndex(addKeysOptions, defaultValues.AddKeysToAgent)
-	sf.addDropDownWithHelp(form, "AddKeysToAgent:", "AddKeysToAgent", addKeysOptions, addKeysIndex)
-
+	addSectionHeader(form, "SSH Agent")
+	sf.addDropDownWithHelp(form, "AddKeysToAgent:", "AddKeysToAgent", []string{"", "yes", "no", "ask", "confirm"}, defaultValues.AddKeysToAgent)
 	sf.addInputFieldWithHelp(form, "IdentityAgent:", "IdentityAgent", defaultValues.IdentityAgent, 40, GetFieldPlaceholder("IdentityAgent"))
 
-	// Password/Interactive authentication
-	form.AddTextView("\n[yellow]▶ Password & Interactive[-]", "", 0, 1, true, false)
-
-	// PasswordAuthentication dropdown
-	passwordOptions := createOptionsWithDefault("PasswordAuthentication", []string{"", "yes", "no"})
-	passwordIndex := sf.findOptionIndex(passwordOptions, defaultValues.PasswordAuthentication)
-	sf.addDropDownWithHelp(form, "PasswordAuthentication:", "PasswordAuthentication", passwordOptions, passwordIndex)
-
-	// KbdInteractiveAuthentication dropdown
-	kbdInteractiveOptions := createOptionsWithDefault("KbdInteractiveAuthentication", []string{"", "yes", "no"})
-	kbdInteractiveIndex := sf.findOptionIndex(kbdInteractiveOptions, defaultValues.KbdInteractiveAuthentication)
-	sf.addDropDownWithHelp(form, "KbdInteractiveAuthentication:", "KbdInteractiveAuthentication", kbdInteractiveOptions, kbdInteractiveIndex)
-
-	// NumberOfPasswordPrompts field
+	addSectionHeader(form, "Password & Interactive")
+	sf.addDropDownWithHelp(form, "PasswordAuthentication:", "PasswordAuthentication", []string{"", "yes", "no"}, defaultValues.PasswordAuthentication)
+	sf.addDropDownWithHelp(form, "KbdInteractiveAuthentication:", "KbdInteractiveAuthentication", []string{"", "yes", "no"}, defaultValues.KbdInteractiveAuthentication)
 	sf.addValidatedInputField(form, "NumberOfPasswordPrompts:", "NumberOfPasswordPrompts", defaultValues.NumberOfPasswordPrompts, 10, GetFieldPlaceholder("NumberOfPasswordPrompts"))
 
-	// Advanced: Authentication order preference
-	form.AddTextView("\n[yellow]▶ Advanced[-]", "", 0, 1, true, false)
-
+	addSectionHeader(form, "Advanced")
 	sf.addInputFieldWithHelp(form, "PreferredAuthentications:", "PreferredAuthentications", defaultValues.PreferredAuthentications, 40, GetFieldPlaceholder("PreferredAuthentications"))
 
-	// PubkeyAcceptedAlgorithms with autocomplete support (moved from Advanced/Cryptography)
 	pubkeyAlgField := sf.addInputFieldWithHelp(form, "PubkeyAcceptedAlgorithms:", "PubkeyAcceptedAlgorithms", defaultValues.PubkeyAcceptedAlgorithms, 40, GetFieldPlaceholder("PubkeyAcceptedAlgorithms"))
 	pubkeyAlgField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(pubkeyAlgorithms))
 
-	// HostbasedAcceptedAlgorithms with autocomplete support (moved from Advanced/Cryptography)
 	hostbasedAlgField := sf.addInputFieldWithHelp(form, "HostbasedAcceptedAlgorithms:", "HostbasedAcceptedAlgorithms", defaultValues.HostbasedAcceptedAlgorithms, 40, GetFieldPlaceholder("HostbasedAcceptedAlgorithms"))
 	hostbasedAlgField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(pubkeyAlgorithms))
 
-	// Add save and cancel buttons
-	form.AddButton("Save", sf.handleSaveButton)
-	form.AddButton("Cancel", sf.handleCancel)
-
-	// Set up form-level input capture for shortcuts
-	sf.setupFormShortcuts(form)
-
-	sf.forms["Authentication"] = form
-	sf.pages.AddPage("Authentication", form, true, false)
+	sf.finishTabForm("Authentication", form, false)
 }
 
 // createAdvancedForm creates the Advanced settings tab
-func (sf *ServerForm) createAdvancedForm() {
+func (sf *ServerForm) createAdvancedForm(defaultValues ServerFormData) {
 	form := tview.NewForm()
-	defaultValues := sf.getDefaultValues()
 
-	form.AddTextView("\n[yellow]▶ Security[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Security")
+	sf.addDropDownWithHelp(form, "StrictHostKeyChecking:", "StrictHostKeyChecking", []string{"", "yes", "no", "ask", "accept-new"}, defaultValues.StrictHostKeyChecking)
+	sf.addDropDownWithHelp(form, "CheckHostIP:", "CheckHostIP", []string{"", "yes", "no"}, defaultValues.CheckHostIP)
+	sf.addDropDownWithHelp(form, "FingerprintHash:", "FingerprintHash", []string{"", "md5", "sha256"}, defaultValues.FingerprintHash)
+	sf.addDropDownWithHelp(form, "VerifyHostKeyDNS:", "VerifyHostKeyDNS", []string{"", "yes", "no", "ask"}, defaultValues.VerifyHostKeyDNS)
+	sf.addDropDownWithHelp(form, "UpdateHostKeys:", "UpdateHostKeys", []string{"", "yes", "no", "ask"}, defaultValues.UpdateHostKeys)
+	sf.addDropDownWithHelp(form, "HashKnownHosts:", "HashKnownHosts", []string{"", "yes", "no"}, defaultValues.HashKnownHosts)
+	sf.addDropDownWithHelp(form, "VisualHostKey:", "VisualHostKey", []string{"", "yes", "no"}, defaultValues.VisualHostKey)
 
-	// StrictHostKeyChecking dropdown
-	strictHostKeyOptions := createOptionsWithDefault("StrictHostKeyChecking", []string{"", "yes", "no", "ask", "accept-new"})
-	strictHostKeyIndex := sf.findOptionIndex(strictHostKeyOptions, defaultValues.StrictHostKeyChecking)
-	sf.addDropDownWithHelp(form, "StrictHostKeyChecking:", "StrictHostKeyChecking", strictHostKeyOptions, strictHostKeyIndex)
-
-	// CheckHostIP dropdown
-	checkHostIPOptions := createOptionsWithDefault("CheckHostIP", []string{"", "yes", "no"})
-	checkHostIPIndex := sf.findOptionIndex(checkHostIPOptions, defaultValues.CheckHostIP)
-	sf.addDropDownWithHelp(form, "CheckHostIP:", "CheckHostIP", checkHostIPOptions, checkHostIPIndex)
-
-	// FingerprintHash dropdown
-	fingerprintHashOptions := createOptionsWithDefault("FingerprintHash", []string{"", "md5", "sha256"})
-	fingerprintHashIndex := sf.findOptionIndex(fingerprintHashOptions, defaultValues.FingerprintHash)
-	sf.addDropDownWithHelp(form, "FingerprintHash:", "FingerprintHash", fingerprintHashOptions, fingerprintHashIndex)
-
-	// VerifyHostKeyDNS dropdown
-	verifyHostKeyDNSOptions := createOptionsWithDefault("VerifyHostKeyDNS", []string{"", "yes", "no", "ask"})
-	verifyHostKeyDNSIndex := sf.findOptionIndex(verifyHostKeyDNSOptions, defaultValues.VerifyHostKeyDNS)
-	sf.addDropDownWithHelp(form, "VerifyHostKeyDNS:", "VerifyHostKeyDNS", verifyHostKeyDNSOptions, verifyHostKeyDNSIndex)
-
-	// UpdateHostKeys dropdown
-	updateHostKeysOptions := createOptionsWithDefault("UpdateHostKeys", []string{"", "yes", "no", "ask"})
-	updateHostKeysIndex := sf.findOptionIndex(updateHostKeysOptions, defaultValues.UpdateHostKeys)
-	sf.addDropDownWithHelp(form, "UpdateHostKeys:", "UpdateHostKeys", updateHostKeysOptions, updateHostKeysIndex)
-
-	// HashKnownHosts dropdown
-	hashKnownHostsOptions := createOptionsWithDefault("HashKnownHosts", []string{"", "yes", "no"})
-	hashKnownHostsIndex := sf.findOptionIndex(hashKnownHostsOptions, defaultValues.HashKnownHosts)
-	sf.addDropDownWithHelp(form, "HashKnownHosts:", "HashKnownHosts", hashKnownHostsOptions, hashKnownHostsIndex)
-
-	// VisualHostKey dropdown
-	visualHostKeyOptions := createOptionsWithDefault("VisualHostKey", []string{"", "yes", "no"})
-	visualHostKeyIndex := sf.findOptionIndex(visualHostKeyOptions, defaultValues.VisualHostKey)
-	sf.addDropDownWithHelp(form, "VisualHostKey:", "VisualHostKey", visualHostKeyOptions, visualHostKeyIndex)
-
-	// UserKnownHostsFile field with autocomplete and validation
 	knownHostsField := sf.addValidatedInputField(form, "UserKnownHostsFile:", "UserKnownHostsFile", defaultValues.UserKnownHostsFile, 40, GetFieldPlaceholder("UserKnownHostsFile"))
 	knownHostsField.SetAutocompleteFunc(sf.createKnownHostsAutocomplete())
 
-	form.AddTextView("\n[yellow]▶ Cryptography[-]", "", 0, 1, true, false)
-
-	// Ciphers with autocomplete support
+	addSectionHeader(form, "Cryptography")
 	ciphersField := sf.addInputFieldWithHelp(form, "Ciphers:", "Ciphers", defaultValues.Ciphers, 40, GetFieldPlaceholder("Ciphers"))
 	ciphersField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(cipherAlgorithms))
 
-	// MACs with autocomplete support
 	macsField := sf.addInputFieldWithHelp(form, "MACs:", "MACs", defaultValues.MACs, 40, GetFieldPlaceholder("MACs"))
 	macsField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(macAlgorithms))
 
-	// KexAlgorithms with autocomplete support
 	kexField := sf.addInputFieldWithHelp(form, "KexAlgorithms:", "KexAlgorithms", defaultValues.KexAlgorithms, 40, GetFieldPlaceholder("KexAlgorithms"))
 	kexField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(kexAlgorithms))
 
-	// HostKeyAlgorithms with autocomplete support
 	hostKeyField := sf.addInputFieldWithHelp(form, "HostKeyAlgorithms:", "HostKeyAlgorithms", defaultValues.HostKeyAlgorithms, 40, GetFieldPlaceholder("HostKeyAlgorithms"))
 	hostKeyField.SetAutocompleteFunc(sf.createAlgorithmAutocomplete(hostKeyAlgorithms))
 
-	form.AddTextView("\n[yellow]▶ Command Execution[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Command Execution")
 	sf.addInputFieldWithHelp(form, "LocalCommand:", "LocalCommand", defaultValues.LocalCommand, 40, GetFieldPlaceholder("LocalCommand"))
-
-	// PermitLocalCommand dropdown
-	permitLocalCommandOptions := createOptionsWithDefault("PermitLocalCommand", []string{"", "yes", "no"})
-	permitLocalCommandIndex := sf.findOptionIndex(permitLocalCommandOptions, defaultValues.PermitLocalCommand)
-	sf.addDropDownWithHelp(form, "PermitLocalCommand:", "PermitLocalCommand", permitLocalCommandOptions, permitLocalCommandIndex)
-
-	// EscapeChar input field
+	sf.addDropDownWithHelp(form, "PermitLocalCommand:", "PermitLocalCommand", []string{"", "yes", "no"}, defaultValues.PermitLocalCommand)
 	sf.addValidatedInputField(form, "EscapeChar:", "EscapeChar", defaultValues.EscapeChar, 10, GetFieldPlaceholder("EscapeChar"))
 
-	form.AddTextView("\n[yellow]▶ Environment[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Environment")
 	sf.addInputFieldWithHelp(form, "SendEnv:", "SendEnv", defaultValues.SendEnv, 40, GetFieldPlaceholder("SendEnv"))
 	sf.addInputFieldWithHelp(form, "SetEnv:", "SetEnv", defaultValues.SetEnv, 40, GetFieldPlaceholder("SetEnv"))
 
-	form.AddTextView("\n[yellow]▶ Debugging[-]", "", 0, 1, true, false)
+	addSectionHeader(form, "Debugging")
+	sf.addDropDownWithHelp(form, "LogLevel:", "LogLevel", []string{"", "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3"}, defaultValues.LogLevel)
 
-	// LogLevel dropdown
-	logLevelOptions := createOptionsWithDefault("LogLevel", []string{"", "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3"})
-	logLevelIndex := sf.findOptionIndex(logLevelOptions, defaultValues.LogLevel)
-	sf.addDropDownWithHelp(form, "LogLevel:", "LogLevel", logLevelOptions, logLevelIndex)
-
-	// Add save and cancel buttons
-	form.AddButton("Save", sf.handleSaveButton)
-	form.AddButton("Cancel", sf.handleCancel)
-
-	// Set up form-level input capture for shortcuts
-	sf.setupFormShortcuts(form)
-
-	sf.forms["Advanced"] = form
-	sf.pages.AddPage("Advanced", form, true, false)
+	sf.finishTabForm("Advanced", form, false)
 }
 
 type ServerFormData struct {
@@ -1780,139 +1446,105 @@ type ServerFormData struct {
 	LogLevel string
 }
 
-// stripColorTags removes tview color tags from a string
-// e.g., "[red]Port:[-]" becomes "Port:"
 func (sf *ServerForm) getFormData() ServerFormData {
-	// Helper function to get text from InputField across all forms
 	getFieldText := func(fieldName string) string {
-		for _, form := range sf.forms {
-			for i := 0; i < form.GetFormItemCount(); i++ {
-				if field, ok := form.GetFormItem(i).(*tview.InputField); ok {
-					label := strings.TrimSpace(field.GetLabel())
-					// Strip color tags from label for comparison
-					// Labels can be: "Port:", "[red]Port:[-]", "[green]Port:[-]"
-					cleanLabel := stripColorTags(label)
-					if cleanLabel == fieldName {
-						return strings.TrimSpace(field.GetText())
-					}
-				}
-			}
+		if field, ok := sf.inputs[fieldName]; ok {
+			return strings.TrimSpace(field.GetText())
 		}
 		return ""
 	}
 
-	// Helper function to get selected option from DropDown across all forms
 	getDropdownValue := func(fieldName string) string {
-		for _, form := range sf.forms {
-			for i := 0; i < form.GetFormItemCount(); i++ {
-				if dropdown, ok := form.GetFormItem(i).(*tview.DropDown); ok {
-					label := strings.TrimSpace(dropdown.GetLabel())
-					// Strip color tags from label for comparison
-					cleanLabel := stripColorTags(label)
-					if cleanLabel == fieldName {
-						_, text := dropdown.GetCurrentOption()
-						// Parse the option value to handle "default (value)" format
-						return parseOptionValue(text)
-					}
-				}
-			}
+		if dropdown, ok := sf.dropdowns[fieldName]; ok {
+			_, text := dropdown.GetCurrentOption()
+			return parseOptionValue(text)
 		}
 		return ""
 	}
 
 	return ServerFormData{
-		Alias: getFieldText("Alias:"),
-		Host:  getFieldText("Host/IP:"),
-		User:  getFieldText("User:"),
-		Port:  getFieldText("Port:"),
-		Key:   getFieldText("Keys:"),
-		Tags:  getFieldText("Tags:"),
+		Alias: getFieldText("Alias"),
+		Host:  getFieldText("Host"),
+		User:  getFieldText("User"),
+		Port:  getFieldText("Port"),
+		Key:   getFieldText("Keys"),
+		Tags:  getFieldText("Tags"),
 		// Connection and proxy settings
-		ProxyJump:                   getFieldText("ProxyJump:"),
-		ProxyCommand:                getFieldText("ProxyCommand:"),
-		RemoteCommand:               getFieldText("RemoteCommand:"),
-		RequestTTY:                  getDropdownValue("RequestTTY:"),
-		SessionType:                 sf.parseSessionType(getDropdownValue("SessionType:")),
-		ConnectTimeout:              getFieldText("ConnectTimeout:"),
-		ConnectionAttempts:          getFieldText("ConnectionAttempts:"),
-		BindAddress:                 getFieldText("BindAddress:"),
-		BindInterface:               getDropdownValue("BindInterface:"),
-		AddressFamily:               getDropdownValue("AddressFamily:"),
-		ExitOnForwardFailure:        getDropdownValue("ExitOnForwardFailure:"),
-		IPQoS:                       getFieldText("IPQoS:"),
-		CanonicalizeHostname:        getDropdownValue("CanonicalizeHostname:"),
-		CanonicalDomains:            getFieldText("CanonicalDomains:"),
-		CanonicalizeFallbackLocal:   getDropdownValue("CanonicalizeFallbackLocal:"),
-		CanonicalizeMaxDots:         getFieldText("CanonicalizeMaxDots:"),
-		CanonicalizePermittedCNAMEs: getFieldText("CanonicalizePermittedCNAMEs:"),
+		ProxyJump:                   getFieldText("ProxyJump"),
+		ProxyCommand:                getFieldText("ProxyCommand"),
+		RemoteCommand:               getFieldText("RemoteCommand"),
+		RequestTTY:                  getDropdownValue("RequestTTY"),
+		SessionType:                 sf.parseSessionType(getDropdownValue("SessionType")),
+		ConnectTimeout:              getFieldText("ConnectTimeout"),
+		ConnectionAttempts:          getFieldText("ConnectionAttempts"),
+		BindAddress:                 getFieldText("BindAddress"),
+		BindInterface:               getDropdownValue("BindInterface"),
+		AddressFamily:               getDropdownValue("AddressFamily"),
+		ExitOnForwardFailure:        getDropdownValue("ExitOnForwardFailure"),
+		IPQoS:                       getFieldText("IPQoS"),
+		CanonicalizeHostname:        getDropdownValue("CanonicalizeHostname"),
+		CanonicalDomains:            getFieldText("CanonicalDomains"),
+		CanonicalizeFallbackLocal:   getDropdownValue("CanonicalizeFallbackLocal"),
+		CanonicalizeMaxDots:         getFieldText("CanonicalizeMaxDots"),
+		CanonicalizePermittedCNAMEs: getFieldText("CanonicalizePermittedCNAMEs"),
 		// Port forwarding
-		LocalForward:        getFieldText("LocalForward:"),
-		RemoteForward:       getFieldText("RemoteForward:"),
-		DynamicForward:      getFieldText("DynamicForward:"),
-		ClearAllForwardings: getDropdownValue("ClearAllForwardings:"),
-		GatewayPorts:        getDropdownValue("GatewayPorts:"),
+		LocalForward:        getFieldText("LocalForward"),
+		RemoteForward:       getFieldText("RemoteForward"),
+		DynamicForward:      getFieldText("DynamicForward"),
+		ClearAllForwardings: getDropdownValue("ClearAllForwardings"),
+		GatewayPorts:        getDropdownValue("GatewayPorts"),
 		// Authentication and key management
-		// Public key
-		PubkeyAuthentication: getDropdownValue("PubkeyAuthentication:"),
-		IdentitiesOnly:       getDropdownValue("IdentitiesOnly:"),
-		// SSH Agent
-		AddKeysToAgent: getDropdownValue("AddKeysToAgent:"),
-		IdentityAgent:  getFieldText("IdentityAgent:"),
-		// Password & Interactive
-		PasswordAuthentication:       getDropdownValue("PasswordAuthentication:"),
-		KbdInteractiveAuthentication: getDropdownValue("KbdInteractiveAuthentication:"),
-		NumberOfPasswordPrompts:      getFieldText("NumberOfPasswordPrompts:"),
-		// Advanced
-		PreferredAuthentications: getFieldText("PreferredAuthentications:"),
+		PubkeyAuthentication:         getDropdownValue("PubkeyAuthentication"),
+		IdentitiesOnly:               getDropdownValue("IdentitiesOnly"),
+		AddKeysToAgent:               getDropdownValue("AddKeysToAgent"),
+		IdentityAgent:                getFieldText("IdentityAgent"),
+		PasswordAuthentication:       getDropdownValue("PasswordAuthentication"),
+		KbdInteractiveAuthentication: getDropdownValue("KbdInteractiveAuthentication"),
+		NumberOfPasswordPrompts:      getFieldText("NumberOfPasswordPrompts"),
+		PreferredAuthentications:     getFieldText("PreferredAuthentications"),
 		// Agent and X11 forwarding
-		ForwardAgent:      getDropdownValue("ForwardAgent:"),
-		ForwardX11:        getDropdownValue("ForwardX11:"),
-		ForwardX11Trusted: getDropdownValue("ForwardX11Trusted:"),
+		ForwardAgent:      getDropdownValue("ForwardAgent"),
+		ForwardX11:        getDropdownValue("ForwardX11"),
+		ForwardX11Trusted: getDropdownValue("ForwardX11Trusted"),
 		// Connection multiplexing
-		ControlMaster:  getDropdownValue("ControlMaster:"),
-		ControlPath:    getFieldText("ControlPath:"),
-		ControlPersist: getFieldText("ControlPersist:"),
+		ControlMaster:  getDropdownValue("ControlMaster"),
+		ControlPath:    getFieldText("ControlPath"),
+		ControlPersist: getFieldText("ControlPersist"),
 		// Connection reliability settings
-		ServerAliveInterval: getFieldText("ServerAliveInterval:"),
-		ServerAliveCountMax: getFieldText("ServerAliveCountMax:"),
-		Compression:         getDropdownValue("Compression:"),
-		TCPKeepAlive:        getDropdownValue("TCPKeepAlive:"),
-		BatchMode:           getDropdownValue("BatchMode:"),
+		ServerAliveInterval: getFieldText("ServerAliveInterval"),
+		ServerAliveCountMax: getFieldText("ServerAliveCountMax"),
+		Compression:         getDropdownValue("Compression"),
+		TCPKeepAlive:        getDropdownValue("TCPKeepAlive"),
+		BatchMode:           getDropdownValue("BatchMode"),
 		// Security settings
-		StrictHostKeyChecking:       getDropdownValue("StrictHostKeyChecking:"),
-		UserKnownHostsFile:          getFieldText("UserKnownHostsFile:"),
-		HostKeyAlgorithms:           getFieldText("HostKeyAlgorithms:"),
-		PubkeyAcceptedAlgorithms:    getFieldText("PubkeyAcceptedAlgorithms:"),
-		HostbasedAcceptedAlgorithms: getFieldText("HostbasedAcceptedAlgorithms:"),
-		CheckHostIP:                 getDropdownValue("CheckHostIP:"),
-		FingerprintHash:             getDropdownValue("FingerprintHash:"),
-		MACs:                        getFieldText("MACs:"),
-		Ciphers:                     getFieldText("Ciphers:"),
-		KexAlgorithms:               getFieldText("KexAlgorithms:"),
-		VerifyHostKeyDNS:            getDropdownValue("VerifyHostKeyDNS:"),
-		UpdateHostKeys:              getDropdownValue("UpdateHostKeys:"),
-		HashKnownHosts:              getDropdownValue("HashKnownHosts:"),
-		VisualHostKey:               getDropdownValue("VisualHostKey:"),
+		StrictHostKeyChecking:       getDropdownValue("StrictHostKeyChecking"),
+		UserKnownHostsFile:          getFieldText("UserKnownHostsFile"),
+		HostKeyAlgorithms:           getFieldText("HostKeyAlgorithms"),
+		PubkeyAcceptedAlgorithms:    getFieldText("PubkeyAcceptedAlgorithms"),
+		HostbasedAcceptedAlgorithms: getFieldText("HostbasedAcceptedAlgorithms"),
+		CheckHostIP:                 getDropdownValue("CheckHostIP"),
+		FingerprintHash:             getDropdownValue("FingerprintHash"),
+		MACs:                        getFieldText("MACs"),
+		Ciphers:                     getFieldText("Ciphers"),
+		KexAlgorithms:               getFieldText("KexAlgorithms"),
+		VerifyHostKeyDNS:            getDropdownValue("VerifyHostKeyDNS"),
+		UpdateHostKeys:              getDropdownValue("UpdateHostKeys"),
+		HashKnownHosts:              getDropdownValue("HashKnownHosts"),
+		VisualHostKey:               getDropdownValue("VisualHostKey"),
 		// Command execution
-		LocalCommand:       getFieldText("LocalCommand:"),
-		PermitLocalCommand: getDropdownValue("PermitLocalCommand:"),
-		EscapeChar:         getFieldText("EscapeChar:"),
+		LocalCommand:       getFieldText("LocalCommand"),
+		PermitLocalCommand: getDropdownValue("PermitLocalCommand"),
+		EscapeChar:         getFieldText("EscapeChar"),
 		// Environment settings
-		SendEnv: getFieldText("SendEnv:"),
-		SetEnv:  getFieldText("SetEnv:"),
+		SendEnv: getFieldText("SendEnv"),
+		SetEnv:  getFieldText("SetEnv"),
 		// Debugging settings
-		LogLevel: getDropdownValue("LogLevel:"),
+		LogLevel: getDropdownValue("LogLevel"),
 	}
 }
 
 // parseSessionType converts dropdown display value to actual value
 func (sf *ServerForm) parseSessionType(value string) string {
-	// First handle the default value format
-	if strings.HasPrefix(value, "default (") && strings.HasSuffix(value, ")") {
-		return "" // Return empty string for default values
-	}
-
-	// Then handle specific display values
 	switch value {
 	case "none (-N)":
 		return sessionTypeNone
@@ -1923,11 +1555,6 @@ func (sf *ServerForm) parseSessionType(value string) string {
 	default:
 		return value
 	}
-}
-
-// handleSaveButton is a wrapper for button callback (no return value)
-func (sf *ServerForm) handleSaveButton() {
-	sf.handleSave()
 }
 
 // handleSave validates and saves the form, returns true if successful
@@ -1971,15 +1598,9 @@ func (sf *ServerForm) handleSave() bool {
 						}())
 				}
 
-				// Use tview's built-in Modal
-				modal := tview.NewModal().
-					SetText(tview.Escape(errorMsg)).
-					AddButtons([]string{"OK"}).
-					SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-						sf.app.SetRoot(sf.Flex, true)
-					})
-
-				sf.app.SetRoot(modal, true)
+				showAppErrorModal(sf.app, errorMsg, "OK", func() {
+					sf.app.SetRoot(sf.Flex, true)
+				})
 			}
 		}
 		return false // Validation failed
@@ -2009,7 +1630,7 @@ func (sf *ServerForm) handleCancel() {
 		if sf.app != nil {
 			modal := tview.NewModal().
 				SetText("You have unsaved changes. Are you sure you want to exit?").
-				AddButtons([]string{"[yellow]S[-]ave", "[yellow]D[-]iscard", "[yellow]C[-]ancel"}).
+				AddButtons([]string{"[::bu]S[-:-:-]ave", "[::bu]D[-:-:-]iscard", "[::bu]C[-:-:-]ancel"}).
 				SetDoneFunc(func(buttonIndex int, buttonLabel string) {
 					switch buttonIndex {
 					case 0: // Save
@@ -2058,139 +1679,79 @@ func (sf *ServerForm) handleCancel() {
 	}
 }
 
-// hasUnsavedChanges checks if current form data differs from original
+// hasUnsavedChanges checks if current form data differs from the initial rendered state.
 func (sf *ServerForm) hasUnsavedChanges() bool {
-	// If creating new server, any non-empty required fields mean changes
-	if sf.mode == ServerFormAdd {
-		data := sf.getFormData()
-		return data.Alias != "" || data.Host != "" || data.User != ""
-	}
-
-	// If editing, compare with original
-	if sf.original == nil {
-		return false
-	}
-
-	currentData := sf.getFormData()
-	currentServer := sf.dataToServer(currentData)
-
-	// Use DeepEqual for simple comparison first
-	if reflect.DeepEqual(currentServer, *sf.original) {
-		return false
-	}
-
-	// If DeepEqual says they're different, use our custom comparison
-	// that handles nil vs empty slice and other normalization
-	return sf.serversDiffer(currentServer, *sf.original)
+	return sf.getFormData() != sf.initialData
 }
 
-// serversDiffer compares two servers for differences using reflection
-func (sf *ServerForm) serversDiffer(a, b domain.Server) bool {
-	// Use reflection to compare all fields
-	valA := reflect.ValueOf(a)
-	valB := reflect.ValueOf(b)
-	typeA := valA.Type()
-
-	// Fields to skip during comparison (lazyssh metadata/source fields)
-	skipFields := map[string]bool{
-		"Aliases":    true, // Computed field
-		"SourceFile": true, // Origin metadata
-		"Readonly":   true, // Origin metadata
-		"LastSeen":   true, // Metadata field
-		"PinnedAt":   true, // Metadata field
-		"SSHCount":   true, // Metadata field
+func formatSetEnvList(items []string) string {
+	if len(items) == 0 {
+		return ""
 	}
-
-	// Iterate through all fields
-	for i := 0; i < valA.NumField(); i++ {
-		fieldA := valA.Field(i)
-		fieldB := valB.Field(i)
-		fieldName := typeA.Field(i).Name
-
-		// Skip unexported fields and metadata fields
-		if !fieldA.CanInterface() || skipFields[fieldName] {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == "" {
 			continue
 		}
-
-		// Compare based on field type
-		differs := false
-		switch fieldA.Kind() {
-		case reflect.String:
-			if fieldA.String() != fieldB.String() {
-				differs = true
-			}
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			if fieldA.Int() != fieldB.Int() {
-				differs = true
-			}
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-			if fieldA.Uint() != fieldB.Uint() {
-				differs = true
-			}
-		case reflect.Slice:
-			if !sf.slicesEqual(fieldA, fieldB) {
-				differs = true
-			}
-		case reflect.Bool:
-			if fieldA.Bool() != fieldB.Bool() {
-				differs = true
-			}
-		case reflect.Float32, reflect.Float64:
-			if fieldA.Float() != fieldB.Float() {
-				differs = true
-			}
-		case reflect.Complex64, reflect.Complex128:
-			if fieldA.Complex() != fieldB.Complex() {
-				differs = true
-			}
-		case reflect.Array, reflect.Chan, reflect.Func, reflect.Interface,
-			reflect.Map, reflect.Ptr, reflect.Struct, reflect.UnsafePointer, reflect.Invalid:
-			// For these types, use reflect.DeepEqual
-			if !reflect.DeepEqual(fieldA.Interface(), fieldB.Interface()) {
-				differs = true
-			}
-		}
-
-		if differs {
-			return true
+		if strings.ContainsAny(item, " \t\"'\\") {
+			escaped := strings.ReplaceAll(item, `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			out = append(out, `"`+escaped+`"`)
+		} else {
+			out = append(out, item)
 		}
 	}
-
-	return false
+	return strings.Join(out, " ")
 }
 
-// slicesEqual compares two reflect.Value slices for equality
-func (sf *ServerForm) slicesEqual(a, b reflect.Value) bool {
-	// Handle nil slices - treat nil and empty slice as equal
-	if a.IsNil() && b.IsNil() {
-		return true
-	}
-	if a.IsNil() && b.Len() == 0 {
-		return true
-	}
-	if b.IsNil() && a.Len() == 0 {
-		return true
-	}
+func parseSetEnvList(input string) []string {
+	var result []string
+	var cur strings.Builder
+	inToken := false
+	var quote byte
 
-	if a.Len() != b.Len() {
-		return false
-	}
-
-	for i := 0; i < a.Len(); i++ {
-		// For string slices
-		if a.Index(i).Kind() == reflect.String {
-			if a.Index(i).String() != b.Index(i).String() {
-				return false
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				continue
 			}
-		} else {
-			// For other types, use DeepEqual
-			if !reflect.DeepEqual(a.Index(i).Interface(), b.Index(i).Interface()) {
-				return false
+			if quote == '"' && ch == '\\' && i+1 < len(input) && (input[i+1] == '"' || input[i+1] == '\\') {
+				i++
+				cur.WriteByte(input[i])
+				continue
 			}
+			cur.WriteByte(ch)
+			continue
+		}
+		switch ch {
+		case ' ', '\t':
+			if inToken {
+				result = append(result, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '"', '\'':
+			quote = ch
+			inToken = true
+		case '\\':
+			if i+1 < len(input) && strings.ContainsRune(" \t\"'\\", rune(input[i+1])) {
+				i++
+				cur.WriteByte(input[i])
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+		default:
+			cur.WriteByte(ch)
+			inToken = true
 		}
 	}
-
-	return true
+	if inToken {
+		result = append(result, cur.String())
+	}
+	return result
 }
 
 func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
@@ -2201,27 +1762,6 @@ func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
 		}
 	}
 
-	// Use nil for empty slices to match original state
-	var tags []string
-	if data.Tags != "" {
-		for _, t := range strings.Split(data.Tags, ",") {
-			if s := strings.TrimSpace(t); s != "" {
-				tags = append(tags, s)
-			}
-		}
-	}
-
-	var keys []string
-	if data.Key != "" {
-		parts := strings.Split(data.Key, ",")
-		for _, p := range parts {
-			if k := strings.TrimSpace(p); k != "" {
-				keys = append(keys, k)
-			}
-		}
-	}
-
-	// Helper to split comma-separated values
 	splitComma := func(s string) []string {
 		if s == "" {
 			return nil
@@ -2240,8 +1780,8 @@ func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
 		Host:                        data.Host,
 		User:                        data.User,
 		Port:                        port,
-		IdentityFiles:               keys,
-		Tags:                        tags,
+		IdentityFiles:               splitComma(data.Key),
+		Tags:                        splitComma(data.Tags),
 		ProxyJump:                   data.ProxyJump,
 		ProxyCommand:                data.ProxyCommand,
 		RemoteCommand:               data.RemoteCommand,
@@ -2305,7 +1845,7 @@ func (sf *ServerForm) dataToServer(data ServerFormData) domain.Server {
 		PermitLocalCommand:          data.PermitLocalCommand,
 		EscapeChar:                  data.EscapeChar,
 		SendEnv:                     splitComma(data.SendEnv),
-		SetEnv:                      splitComma(data.SetEnv),
+		SetEnv:                      parseSetEnvList(data.SetEnv),
 		LogLevel:                    data.LogLevel,
 	}
 
