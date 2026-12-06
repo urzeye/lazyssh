@@ -24,11 +24,12 @@ import (
 )
 
 type sshOptionSpec struct {
-	canonical string
-	aliases   []string
-	field     func(*domain.Server) *string
-	get       func(*domain.Server) string
-	set       func(*domain.Server, string)
+	canonical   string
+	aliases     []string
+	quotedToken bool
+	field       func(*domain.Server) *string
+	get         func(*domain.Server) string
+	set         func(*domain.Server, string)
 }
 
 func (s sshOptionSpec) read(srv *domain.Server) string {
@@ -113,18 +114,18 @@ var sshSingleOptions = []sshOptionSpec{
 	},
 	{canonical: "IdentitiesOnly", field: func(s *domain.Server) *string { return &s.IdentitiesOnly }},
 	{canonical: "AddKeysToAgent", field: func(s *domain.Server) *string { return &s.AddKeysToAgent }},
-	{canonical: "IdentityAgent", field: func(s *domain.Server) *string { return &s.IdentityAgent }},
+	{canonical: "IdentityAgent", quotedToken: true, field: func(s *domain.Server) *string { return &s.IdentityAgent }},
 	{
 		canonical: "KbdInteractiveAuthentication",
 		aliases:   []string{"ChallengeResponseAuthentication"}, // Deprecated alias
 		field:     func(s *domain.Server) *string { return &s.KbdInteractiveAuthentication },
 	},
 	{canonical: "NumberOfPasswordPrompts", field: func(s *domain.Server) *string { return &s.NumberOfPasswordPrompts }},
-	{canonical: "ForwardAgent", field: func(s *domain.Server) *string { return &s.ForwardAgent }},
+	{canonical: "ForwardAgent", quotedToken: true, field: func(s *domain.Server) *string { return &s.ForwardAgent }},
 	{canonical: "ForwardX11", field: func(s *domain.Server) *string { return &s.ForwardX11 }},
 	{canonical: "ForwardX11Trusted", field: func(s *domain.Server) *string { return &s.ForwardX11Trusted }},
 	{canonical: "ControlMaster", field: func(s *domain.Server) *string { return &s.ControlMaster }},
-	{canonical: "ControlPath", field: func(s *domain.Server) *string { return &s.ControlPath }},
+	{canonical: "ControlPath", quotedToken: true, field: func(s *domain.Server) *string { return &s.ControlPath }},
 	{canonical: "ControlPersist", field: func(s *domain.Server) *string { return &s.ControlPersist }},
 	{canonical: "ServerAliveInterval", field: func(s *domain.Server) *string { return &s.ServerAliveInterval }},
 	{canonical: "ServerAliveCountMax", field: func(s *domain.Server) *string { return &s.ServerAliveCountMax }},
@@ -269,6 +270,9 @@ func resolveEffectiveProxyPrecedence(server *domain.Server, nodes []*ssh_config.
 func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
 	for _, spec := range sshSingleOptions {
 		if value, ok := firstMatchingNodeValue(nodes, spec); ok {
+			if spec.quotedToken {
+				value = unquoteSSHConfigValue(strings.TrimSpace(value))
+			}
 			spec.write(server, value)
 		}
 	}
@@ -424,12 +428,44 @@ func (r *Repository) convertConfigForwardToCLIFormat(forward string) string {
 	fields := splitFieldsRespectQuotes(trimmed)
 	switch len(fields) {
 	case 2:
-		return unquote(fields[0]) + ":" + unquote(fields[1])
+		src := bracketSocketEndpointIfNeeded(unquoteSSHConfigValue(fields[0]))
+		dst := bracketSocketEndpointIfNeeded(unquoteSSHConfigValue(fields[1]))
+		return src + ":" + dst
 	case 1:
-		return unquote(fields[0])
+		return unquoteSSHConfigValue(fields[0])
 	default:
 		return trimmed
 	}
+}
+
+func bracketSocketEndpointIfNeeded(endpoint string) string {
+	if strings.Contains(endpoint, "/") && strings.Contains(endpoint, ":") &&
+		!(strings.HasPrefix(endpoint, "[") && strings.HasSuffix(endpoint, "]")) {
+		return "[" + endpoint + "]"
+	}
+	return endpoint
+}
+
+func unquoteSSHConfigValue(value string) string {
+	if len(value) < 2 {
+		return value
+	}
+	if value[0] == '"' && value[len(value)-1] == '"' {
+		inner := value[1 : len(value)-1]
+		var out strings.Builder
+		out.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\') {
+				i++
+			}
+			out.WriteByte(inner[i])
+		}
+		return out.String()
+	}
+	if value[0] == '\'' && value[len(value)-1] == '\'' {
+		return value[1 : len(value)-1]
+	}
+	return value
 }
 
 // parseSSHConfigSetEnv splits an OpenSSH SetEnv directive value into unquoted

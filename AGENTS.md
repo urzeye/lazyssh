@@ -4,7 +4,7 @@ Guidance for coding agents working in `github.com/urzeye/lazyssh`.
 
 ## Project Overview
 
-`lazyssh` is a keyboard-driven terminal UI (TUI) for managing OpenSSH configuration files and connections. It is an independently maintained fork of `Adembc/lazyssh` supporting recursive `Include` trees, dotfiles-friendly managed writes, read-only guards, and SSH/SFTP/SCP workflows.
+`lazyssh` is a keyboard-driven terminal UI (TUI) and headless CLI for managing OpenSSH configuration files and connections. It is an independently maintained fork of `Adembc/lazyssh` supporting recursive `Include` trees, dotfiles-friendly managed writes, read-only guards, script/agent JSON workflows, and SSH/SFTP/SCP operations.
 
 - **Language & Go version**: Go `1.24.6` (defined in `go.mod`).
 - **Core dependencies**: `github.com/rivo/tview` + `github.com/gdamore/tcell/v2` (TUI), `github.com/spf13/cobra` (CLI), `go.uber.org/zap` (logging), `github.com/atotto/clipboard` (clipboard).
@@ -47,7 +47,7 @@ The codebase follows Hexagonal Architecture (Ports & Adapters). Dependencies mus
 
 ```text
 cmd/
-  main.go                                   # Cobra CLI wiring, flags/env parsing, direct `-c` connect, exit-code preservation
+  main.go                                   # Cobra CLI wiring, root/persistent flags & env parsing, headless subcommand registration, direct `-c` connect, exit-code preservation
 internal/
   core/
     domain/server.go                        # Pure domain models: Server, ActiveSession
@@ -57,9 +57,18 @@ internal/
       active_sessions.go                    # SSH client process parsing & formatting
       active_sessions_{linux,darwin,unix,windows}.go # OS-specific process listing (/proc, macOS sysctl, ps, Toolhelp32 + PowerShell CIM)
       sysprocattr_{unix,windows}.go         # OS-specific background process detachment (Setsid on Unix, CREATE_NEW_PROCESS_GROUP on Windows)
+    sshutil/                                # Pure OpenSSH helpers (stdlib + core/domain only; shared by UI & headless CLI)
+      options.go                            # Canonical 59 single-value + 6 multi-value directive registry (ApplySSHOptionFirstWins, SetSSHOption, UnsetSSHOption, ExtraOptionsMap)
+      parser.go                             # Pure lexical, non-executing parser for pasted/imported `ssh` commands & ssh:// URIs (`ParseSSHCommand`)
+      command.go                            # `BuildSSHCommand`, `QuoteIfNeeded`, `UniqueAlias`, `FormatSetEnvList` / `ParseSetEnvList`
+      validate.go                           # Pure field validators and unified `ValidateServer`
   adapters/
+    cli/                                    # Headless CLI adapter (depends only on cobra + core/domain + core/ports + core/sshutil)
+      root.go                               # GlobalOptions, Runtime dependency injection, subcommand registration, silent `ExitCodeError`
+      dto.go / output.go / lookup.go        # Compact JSON DTOs, stream/tabwriter formatting, exact alias lookup
+      cmd_{list,show,ping,sessions,import,add,edit,remove,tag,pin}.go # 10 headless subcommands (`--json`, `--dry-run`)
     data/ssh_config_file/
-      ssh_config_file_repo.go               # Repository CRUD, host-local GetHostConfig, read-only, split-host & managed-mode guards
+      ssh_config_file_repo.go               # Repository CRUD, host-local GetHostConfig, ValidateAddTarget (for dry-run), read-only, split-host & managed-mode guards
       include.go                            # Recursive Include flattening (relative paths under ~/.ssh), OpenSSH evaluation order, cycle/depth limits
       config_io.go                          # CRLF normalization, deferred Include decode, negated pattern restoration, atomic symlink-safe save
       crud.go                               # Host insertion/repositioning before wildcards, Match-safe node updates, TCP/Unix socket forward conversion
@@ -69,12 +78,12 @@ internal/
     ui/
       tui.go                                # App lifecycle, layout, theme/sort init, 10s active-sessions ticker, UI state save/restore
       handlers.go                           # Global keybindings, modals, async ping/refresh/forwarding, interactive session suspend
-      server_form.go                        # 5-tab host editor (Basic, Connection, Forwarding, Authentication, Advanced)
-      defaults.go / field_help.go / validation.go # Centralized SSH defaults, placeholders, help panel docs, field validators
-      ssh_command_parser.go                 # Safe, non-executing parser for pasted `ssh` commands & ssh:// URIs
+      server_form.go                        # 5-tab host editor (Basic, Connection, Forwarding, Authentication, Advanced); delegates SetEnv parsing to sshutil
+      defaults.go / field_help.go / validation.go # Centralized SSH defaults, placeholders, help panel docs; validation wraps sshutil validators
+      ssh_command_parser.go                 # Thin wrapper forwarding to `sshutil.ParseSSHCommand`
       scp.go                                # Cross-platform SCP command builder (optional -O legacy flag) with live preview & clipboard copy
       server_list.go / server_details.go / active_sessions.go / search_bar.go / header.go / hint_bar.go / status_bar.go
-      clone.go / sort.go / theme.go / settings.go / utils.go / network_interfaces.go / const.go
+      clone.go / sort.go / theme.go / settings.go / utils.go / network_interfaces.go / const.go # `utils.go`/`clone.go` forward `BuildSSHCommand`/`uniqueAlias` to sshutil
   logger/logger.go                          # Zap SugaredLogger writing to ~/.lazyssh/lazyssh.log
 ```
 
@@ -105,12 +114,12 @@ internal/
 - **Separate effective display from host-local edits**: `ListServers` resolves the full inherited OpenSSH effective view for display, while Edit/Clone reads only the host block's own explicit directives (via `GetHostConfig`) so inherited `Host *` defaults and multi-value options are never baked into individual host blocks.
 
 ### 2. System OpenSSH Execution, Import Parser & SCP
-- **No credential storage & no shell execution**: Invoke `ssh`/`sftp` directly via `exec.Command` with `--` before the host alias. Never execute clipboard text; `ParseSSHCommand` uses platform-specific pure lexical splitters (`splitUnixSSHCommand` / `splitWindowsSSHCommand`) that reject shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), unsupported flags (including `-F`), and URI passwords.
+- **No credential storage & no shell execution**: Invoke `ssh`/`sftp` directly via `exec.Command` with `--` before the host alias. Never execute clipboard or CLI import text; `sshutil.ParseSSHCommand` (`internal/core/sshutil/parser.go`) uses platform-specific pure lexical splitters (`SplitUnixSSHCommand` / `SplitWindowsSSHCommand`) that reject shell operators (`;`, `|`, `&`, `<`, `>`, `` ` ``), unsupported flags (including `-F`), and URI passwords.
 - **Interactive session diagnostics, forwarding & exit codes**: `SSH`/`SFTP`/`SSHWithArgs` attach `os.Stdin`, `os.Stdout`, and `os.Stderr` directly to the child process (no stderr pipe or `WaitDelay`). Following `ssh(1)`, only launch errors or exit code `255` count as SSH connection failures (skipping `RecordSSH`); remote command exit codes `1..254` return directly to the TUI without pausing. On SSH connection failure or any SFTP error (unless `--exit-after-session` is set), the TUI prints a brief notice to stderr and waits for Enter inside `t.app.Suspend` before resuming the alternate screen. Direct CLI `-c` propagates `*exec.ExitError` exit codes directly without printing duplicate stderr. Background port forwards (`StartForward`) pass `BatchMode=yes` and `ExitOnForwardFailure=yes`, capture bounded stderr (`limitedBuffer`), and wait 200ms to surface immediate startup failures.
 - **`RemoteCommand` percent-escaping boundary**:
-  - Positional remote commands parsed by `ParseSSHCommand` escape literal `%` to `%%` (because CLI commands bypass OpenSSH config token expansion).
+  - Positional remote commands parsed by `sshutil.ParseSSHCommand` escape literal `%` to `%%` (because CLI commands bypass OpenSSH config token expansion).
   - Explicit `-o RemoteCommand=...` retains OpenSSH `%` templates as-is.
-  - `BuildSSHCommand` (`utils.go`) always emits `RemoteCommand` via `-o 'RemoteCommand=...'` so copy -> reimport round trips remain lossless.
+  - `sshutil.BuildSSHCommand` (`internal/core/sshutil/command.go`, re-exported via `ui/utils.go`) always emits `RemoteCommand` via `-o 'RemoteCommand=...'` so copy -> reimport round trips remain lossless.
 - **SCP command builder (`scp.go`)**:
   - Generates clean `scp -F <cfg> [-r] -- <src> <dst>` commands with zero subprocess probing (no `scp -h` scraping), plus an optional `Legacy SCP (-O)` checkbox for older servers.
   - When `Legacy SCP (-O)` is enabled, `escapeLegacySCPRemotePath` backslash-escapes remote whitespace and shell metacharacters while keeping leading `~` / `~/` expandable on the remote server.
@@ -128,18 +137,25 @@ internal/
   - Changing the search query selects index `0` (top fuzzy match); background refresh preserves current selection and ignores stale results if the query changed mid-flight.
   - `ServerForm` tracks fields via `inputs` / `dropdowns` maps; `addDropDownWithHelp` preserves unknown existing config values instead of silently overwriting them; `SetEnv` uses space-separated quoted tokens (`formatSetEnvList` / `parseSetEnvList`).
 
-### 4. Checklist: Adding or Modifying an SSH Config Field
+### 4. Headless CLI Contracts & Architecture Boundary (`internal/adapters/cli`, `internal/core/sshutil`)
+- **Strict hexagonal boundary**: `internal/adapters/cli` may depend only on `cobra`, `internal/core/domain`, `internal/core/ports`, and `internal/core/sshutil` — never on `internal/adapters/ui` or `internal/adapters/data/ssh_config_file`. Managed-mode `--dry-run` Include checks are injected via `Runtime.ValidateAddTarget` (backed by `ssh_config_file_repo.ValidateAddTarget`).
+- **Command tree & persistent flags**: The root command stays `lazyssh [filter]` (`MaximumNArgs(1)`) with `CompletionOptions.HiddenDefaultCmd = true` and 10 single-name subcommands (no short aliases) to minimize conflicts with `[filter]` (`-f <word>` and `-- <word>` disambiguate). Persistent flags (`--sshconfig`, `--managed-mode`, `--managed-sshconfig`, `--ssh-config-readonly`, `--json`) apply to all subcommands; `--json` is rejected on root TUI / `-c` invocations. Headless subcommands fall back to `zap.NewNop().Sugar()` if `$HOME` is unwritable.
+- **Option & array flag semantics**: Repeatable value flags (`-o/--option`, `--identity`, `--local-forward`, `--remote-forward`, `--dynamic-forward`, `--unset`, `--tag`) use `StringArrayVar` (never `StringSliceVar`) so commas inside `Ciphers`, `RemoteCommand`, or file paths are preserved. `add`/`edit` reject whitespace-only option values and conflicting combinations of named flags, `-o` (both single- and multi-value), and `--unset` for the same key. `sshutil.ApplySSHOptionFirstWins` (for `ParseSSHCommand`) remains distinct from `sshutil.SetSSHOption` (explicit overwrite on `add`/`edit -o`) and `sshutil.UnsetSSHOption` (`edit --unset`).
+- **Stream & exit-code contract**: `--json` outputs a single compact JSON line to stdout (`[]` for empty slices, zero timestamps omitted) and keeps stdout strictly empty on errors — except `ping` for an existing unreachable host, which emits valid `PingResult` JSON (`"reachable":false`) to stdout, keeps stderr empty, and exits `1` via silent `ExitCodeError`.
+
+### 5. Checklist: Adding or Modifying an SSH Config Field
 SSH options are wired across multiple layers. When adding or renaming a supported directive, update **all** applicable locations and add round-trip tests:
 1. `internal/core/domain/server.go` (`Server` struct field)
 2. `internal/adapters/data/ssh_config_file/mapper.go` (add to the unified `sshSingleOptions` ordered slice for single-value directives — driving both `applyNodes` reads and `crud.go` `updateHostNodes` writes — or add to the multi-value switch in `applyNodes` plus `crud.go` `updateHostNodes`)
-3. `internal/adapters/ui/defaults.go` (`SSHFieldDefaults`, `GetFieldPlaceholder`)
-4. `internal/adapters/ui/field_help.go` (`fieldHelpData`, `formatDefaultValue` if special)
-5. `internal/adapters/ui/validation.go` (`buildFieldValidators` & `fieldOrder` in `GetAllErrors` if validated; keep aligned with `internal/core/services/server_service.go` `validateServer` if core-validated)
-6. `internal/adapters/ui/server_form.go` (`ServerFormData`, `getDefaultValues`, `create*Form` via `addInputFieldWithHelp`/`addValidatedInputField`/`addDropDownWithHelp` populating `inputs`/`dropdowns` maps, `getFormData`, `dataToServer`, and `validateAllFields` if validated)
-7. `internal/adapters/ui/server_details.go` (details panel display group)
-8. `internal/adapters/ui/utils.go` (`BuildSSHCommand`)
-9. `internal/adapters/ui/ssh_command_parser.go` (flag / `-o` option parsing)
-10. `internal/adapters/ui/clone.go` (`slices.Clone` if the field is a slice)
+3. `internal/core/sshutil/options.go` (canonical directive table driving `ApplySSHOptionFirstWins`, `SetSSHOption`, `UnsetSSHOption`, and `ExtraOptionsMap`, kept in sync with `mapper.go` and `domain.Server`)
+4. `internal/core/sshutil/parser.go` & `internal/core/sshutil/command.go` (flag / `-o` option parsing in `ParseSSHCommand` and command emission in `BuildSSHCommand`)
+5. `internal/core/sshutil/validate.go` & `internal/adapters/ui/validation.go` (shared field validator + `ValidateServer`, plus `buildFieldValidators` & `fieldOrder` in `GetAllErrors`; keep aligned with `internal/core/services/server_service.go` `validateServer` if core-validated)
+6. `internal/adapters/cli/` (`dto.go` / `output.go` if promoted to a first-class DTO field instead of `ServerDetail.Options`, plus `cmd_add.go` / `cmd_edit.go` if exposed as a dedicated CLI flag)
+7. `internal/adapters/ui/defaults.go` (`SSHFieldDefaults`, `GetFieldPlaceholder`)
+8. `internal/adapters/ui/field_help.go` (`fieldHelpData`, `formatDefaultValue` if special)
+9. `internal/adapters/ui/server_form.go` (`ServerFormData`, `getDefaultValues`, `create*Form` via `addInputFieldWithHelp`/`addValidatedInputField`/`addDropDownWithHelp` populating `inputs`/`dropdowns` maps, `getFormData`, `dataToServer`, and `validateAllFields` if validated)
+10. `internal/adapters/ui/server_details.go` (details panel display group)
+11. `internal/adapters/ui/clone.go` & `internal/adapters/cli/cmd_edit.go` (`cloneServerForPatch`) (`slices.Clone` if the field is a slice)
 
 ## Code Style, Licensing & Cross-Platform Rules
 

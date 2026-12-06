@@ -259,7 +259,7 @@ func TestBuildSSHCommand_ForwardAgentSocketUserHostAndRemoteCommand(t *testing.T
 		RemoteCommand: "htop",
 	})
 
-	wantAgent := "-o " + shellQuote("ForwardAgent=/tmp/my agent.sock")
+	wantAgent := "-o " + shellQuote(`ForwardAgent="/tmp/my agent.sock"`)
 	if !strings.Contains(cmd, wantAgent) {
 		t.Fatalf("ForwardAgent socket path lost or unquoted: %s", cmd)
 	}
