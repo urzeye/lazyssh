@@ -185,13 +185,31 @@ func validateServerEnumFields(srv domain.Server) error {
 	return nil
 }
 
+func unquoteDoubleQuotedToken(value string) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	if !strings.HasPrefix(trimmed, `"`) && !strings.HasSuffix(trimmed, `"`) {
+		return trimmed, true
+	}
+	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
+		return "", false
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	if strings.Contains(inner, `"`) {
+		return "", false
+	}
+	return inner, true
+}
+
 func validateEnumValue(value string, allowed []string) error {
 	if value == "" {
 		return nil
 	}
-	for _, option := range allowed {
-		if strings.EqualFold(value, option) {
-			return nil
+	unquoted, ok := unquoteDoubleQuotedToken(value)
+	if ok && unquoted != "" {
+		for _, option := range allowed {
+			if strings.EqualFold(unquoted, option) {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("invalid value %q; must be one of: %s", value, strings.Join(allowed, ", "))
@@ -206,14 +224,16 @@ func ValidateAddKeysToAgent(value string) error {
 	fields := strings.Fields(value)
 	switch len(fields) {
 	case 1:
-		v := fields[0]
-		if strings.EqualFold(v, sshYes) || strings.EqualFold(v, sshNo) ||
+		v, ok := unquoteDoubleQuotedToken(fields[0])
+		if ok && v != "" && (strings.EqualFold(v, sshYes) || strings.EqualFold(v, sshNo) ||
 			strings.EqualFold(v, sshAsk) || strings.EqualFold(v, "confirm") ||
-			openSSHTimePattern.MatchString(v) {
+			openSSHTimePattern.MatchString(v)) {
 			return nil
 		}
 	case 2:
-		if strings.EqualFold(fields[0], "confirm") && openSSHTimePattern.MatchString(fields[1]) {
+		first, ok1 := unquoteDoubleQuotedToken(fields[0])
+		second, ok2 := unquoteDoubleQuotedToken(fields[1])
+		if ok1 && ok2 && strings.EqualFold(first, "confirm") && openSSHTimePattern.MatchString(second) {
 			return nil
 		}
 	}
@@ -226,7 +246,9 @@ func ValidateControlPersist(value string) error {
 	if value == "" {
 		return nil
 	}
-	if strings.EqualFold(value, sshYes) || strings.EqualFold(value, sshNo) || openSSHTimePattern.MatchString(value) {
+	unquoted, ok := unquoteDoubleQuotedToken(value)
+	if ok && unquoted != "" && (strings.EqualFold(unquoted, sshYes) || strings.EqualFold(unquoted, sshNo) ||
+		openSSHTimePattern.MatchString(unquoted)) {
 		return nil
 	}
 	return fmt.Errorf("invalid value %q; must be yes, no, or an OpenSSH time format (e.g. 600, 10m, 1h30m)", value)

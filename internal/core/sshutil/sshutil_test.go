@@ -516,4 +516,56 @@ func TestValidateServerEnumeratedAndCompositeOptions(t *testing.T) {
 	if err != nil || parsed.AddKeysToAgent != "confirm 1h" {
 		t.Fatalf("AddKeysToAgent round-trip failed: cmd=%q parsed=%q err=%v", built, parsed.AddKeysToAgent, err)
 	}
+
+	// OpenSSH double-quoted single tokens are accepted; single-quoted, empty, padded, or malformed quotes are rejected.
+	quotedValid := []struct {
+		key, val string
+	}{
+		{"PasswordAuthentication", `"yes"`},
+		{"PasswordAuthentication", `"NO"`},
+		{"StrictHostKeyChecking", `"accept-new"`},
+		{"ControlPersist", `"10m"`},
+		{"AddKeysToAgent", `"yes"`},
+		{"AddKeysToAgent", `"confirm"`},
+		{"AddKeysToAgent", `"1h"`},
+		{"AddKeysToAgent", `confirm "1h"`},
+		{"AddKeysToAgent", `"confirm" "1h"`},
+	}
+	for _, tc := range quotedValid {
+		s := base
+		if err := SetSSHOption(&s, tc.key, tc.val); err != nil {
+			t.Fatalf("SetSSHOption(%s=%s) error = %v", tc.key, tc.val, err)
+		}
+		if err := ValidateServer(s); err != nil {
+			t.Fatalf("ValidateServer rejected valid double-quoted %s=%s: %v", tc.key, tc.val, err)
+		}
+	}
+
+	quotedInvalid := []struct {
+		key, val string
+	}{
+		{"PasswordAuthentication", `'yes'`},
+		{"PasswordAuthentication", `""`},
+		{"PasswordAuthentication", `"   "`},
+		{"PasswordAuthentication", `" yes "`},
+		{"PasswordAuthentication", `"yes" extra`},
+		{"PasswordAuthentication", `"\"yes\""`},
+		{"StrictHostKeyChecking", `'accept-new'`},
+		{"ControlPersist", `'10m'`},
+		{"ControlPersist", `""`},
+		{"ControlPersist", `" 10m "`},
+		{"AddKeysToAgent", `'yes'`},
+		{"AddKeysToAgent", `""`},
+		{"AddKeysToAgent", `"   "`},
+		{"AddKeysToAgent", `"confirm 1h"`},
+	}
+	for _, tc := range quotedInvalid {
+		s := base
+		if err := SetSSHOption(&s, tc.key, tc.val); err != nil {
+			continue
+		}
+		if err := ValidateServer(s); err == nil {
+			t.Fatalf("ValidateServer accepted invalid quoted %s=%s", tc.key, tc.val)
+		}
+	}
 }

@@ -1152,4 +1152,41 @@ func TestEnumeratedOptionValidationInCLI(t *testing.T) {
 			t.Fatalf("ssh -G -F on hardened host failed: %v\n%s", cfgErr, cfgOut)
 		}
 	}
+
+	// Double-quoted OpenSSH enum/boolean/duration tokens work on add and on unrelated edits to existing blocks.
+	quotedEnv := newTestEnv(t, `
+Host legacy-quoted
+    HostName example.com
+    PasswordAuthentication "yes"
+    StrictHostKeyChecking "accept-new"
+    ControlPersist "10m"
+    AddKeysToAgent "confirm" "1h"
+`)
+	if _, _, err := quotedEnv.run(t, []string{"edit", "legacy-quoted", "--user", "deploy", "--json"}, "", false, ""); err != nil {
+		t.Fatalf("unrelated edit on host with double-quoted enum options failed: %v", err)
+	}
+	if _, _, err := quotedEnv.run(t, []string{"add", "quoted-new", "--host", "example.com", "-o", `PasswordAuthentication="yes"`, "--json"}, "", false, ""); err != nil {
+		t.Fatalf("add with double-quoted PasswordAuthentication failed: %v", err)
+	}
+	if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil {
+		for _, hostAlias := range []string{"legacy-quoted", "quoted-new"} {
+			cfgOut, cfgErr := exec.Command(sshBin, "-G", "-F", quotedEnv.configPath, "--", hostAlias).CombinedOutput()
+			if cfgErr != nil {
+				t.Fatalf("ssh -G -F on %s failed: %v\n%s", hostAlias, cfgErr, cfgOut)
+			}
+		}
+	}
+
+	// Single-quoted or empty/whitespace double-quoted enum tokens remain rejected.
+	for _, badQuoted := range [][]string{
+		{"add", "badq1", "--host", "example.com", "-o", "PasswordAuthentication='yes'"},
+		{"add", "badq2", "--host", "example.com", "-o", `PasswordAuthentication=""`},
+		{"add", "badq3", "--host", "example.com", "-o", `PasswordAuthentication="   "`},
+		{"add", "badq4", "--host", "example.com", "-o", `AddKeysToAgent="confirm 1h"`},
+	} {
+		out, _, err := quotedEnv.run(t, append(badQuoted, "--json"), "", false, "")
+		if err == nil || out != "" {
+			t.Fatalf("expected error with empty stdout for %v, got err=%v out=%q", badQuoted, err, out)
+		}
+	}
 }
