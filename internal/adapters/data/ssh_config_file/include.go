@@ -24,7 +24,10 @@ import (
 	"github.com/urzeye/lazyssh/internal/core/domain"
 )
 
-const maxIncludeDepth = 16
+const (
+	maxIncludeDepth         = 16
+	splitHostReadonlyReason = "split across multiple Host blocks"
+)
 
 type effectiveBlock struct {
 	guards []*ssh_config.Host
@@ -38,71 +41,132 @@ type discoveredHost struct {
 	sourceFile string
 }
 
+type flattenState struct {
+	rootDir             string
+	writablePath        string
+	ancestors           map[string]struct{}
+	effective           []effectiveBlock
+	discovered          []discoveredHost
+	writeTargetIncluded bool
+}
+
 // loadAllServers loads servers from the main SSH config and all recursively
 // included config files in OpenSSH evaluation order. Mutability is determined
 // by whether a host is defined in the configured write target.
 func (r *Repository) loadAllServers() ([]domain.Server, error) {
+	servers, _, err := r.loadAllServersWithState()
+	return servers, err
+}
+
+func (r *Repository) loadAllServersWithState() ([]domain.Server, bool, error) {
 	mainPath := normalizeConfigPath(r.readConfigPath)
 	writablePath := normalizeConfigPath(r.writeConfigPath)
+	writeTargetIncluded := sameConfigFile(mainPath, writablePath)
 
 	if _, err := os.Stat(mainPath); err != nil {
 		if os.IsNotExist(err) {
-			return []domain.Server{}, nil
+			return []domain.Server{}, writeTargetIncluded, nil
 		}
-		return nil, fmt.Errorf("failed to stat config file: %w", err)
+		return nil, false, fmt.Errorf("failed to stat config file: %w", err)
 	}
 
 	rootCfg, err := r.decodeConfigAt(mainPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode main config: %w", err)
+		return nil, false, fmt.Errorf("failed to decode main config: %w", err)
 	}
 
-	ancestors := map[string]struct{}{canonicalConfigPath(mainPath): {}}
-	rootDir := includeBaseDir(mainPath)
-	effective := make([]effectiveBlock, 0, len(rootCfg.Hosts)*2)
-	discovered := make([]discoveredHost, 0, len(rootCfg.Hosts)*2)
-	r.flattenConfig(mainPath, rootDir, rootCfg, nil, ancestors, 0, &effective, &discovered)
+	state := &flattenState{
+		rootDir:             includeBaseDir(mainPath),
+		writablePath:        writablePath,
+		ancestors:           map[string]struct{}{canonicalConfigPath(mainPath): {}},
+		effective:           make([]effectiveBlock, 0, len(rootCfg.Hosts)*2),
+		discovered:          make([]discoveredHost, 0, len(rootCfg.Hosts)*2),
+		writeTargetIncluded: writeTargetIncluded,
+	}
+	r.flattenConfig(mainPath, rootCfg, nil, 0, state)
 
-	// Collect aliases defined in the writable target first so an earlier
-	// read-only included Host block cannot shadow a writable definition of the
-	// same alias (effective values are still evaluated in full OpenSSH order).
-	writableAliases := make(map[string]struct{}, len(discovered))
-	for _, entry := range discovered {
-		if !sameConfigFile(entry.sourceFile, writablePath) {
+	// Count how many concrete Host blocks declare each alias across the full
+	// Include tree and within the writable target. Pure single-block synonyms
+	// stay grouped; aliases spanning multiple blocks (or sharing a block with
+	// a split alias) are expanded per alias and protected as read-only when
+	// mutating a single block would be partial or affect sibling aliases.
+	aliasBlockCount := make(map[string]int, len(state.discovered))
+	writableAliasBlockCount := make(map[string]int, len(state.discovered))
+	for _, entry := range state.discovered {
+		inWritable := sameConfigFile(entry.sourceFile, writablePath)
+		for _, alias := range discoverHostAliases(entry) {
+			aliasBlockCount[alias]++
+			if inWritable {
+				writableAliasBlockCount[alias]++
+			}
+		}
+	}
+
+	servers := make([]domain.Server, 0, len(state.discovered))
+	seenAliases := make(map[string]struct{}, len(state.discovered))
+	for _, entry := range state.discovered {
+		entryAliases := discoverHostAliases(entry)
+		if len(entryAliases) == 0 {
 			continue
 		}
-		markAliasesSeen(writableAliases, discoverHostAliases(entry))
-	}
 
-	servers := make([]domain.Server, 0, len(discovered))
-	seenAliases := make(map[string]struct{}, len(discovered))
-	for _, entry := range discovered {
-		readonly := !sameConfigFile(entry.sourceFile, writablePath)
-		aliases := filterNewAliases(discoverHostAliases(entry), seenAliases, writableAliases, readonly)
-		server, ok := r.toDomainServerFromAliases(entry, aliases, effective, readonly)
-		if !ok {
+		inWritable := sameConfigFile(entry.sourceFile, writablePath)
+		blockHasSplit := false
+		for _, alias := range entryAliases {
+			if aliasBlockCount[alias] > 1 {
+				blockHasSplit = true
+				break
+			}
+		}
+
+		if !blockHasSplit {
+			aliases := filterUnseenAliases(entryAliases, seenAliases)
+			server, ok := r.toDomainServerFromAliases(entry, aliases, state.effective, !inWritable, "")
+			if !ok {
+				continue
+			}
+			markAliasesSeen(seenAliases, server.Aliases)
+			servers = append(servers, server)
 			continue
 		}
-		markAliasesSeen(seenAliases, server.Aliases)
-		servers = append(servers, server)
+
+		for _, alias := range entryAliases {
+			if _, exists := seenAliases[alias]; exists {
+				continue
+			}
+			readonly := !inWritable
+			readonlyReason := ""
+			if inWritable {
+				if len(entryAliases) > 1 || writableAliasBlockCount[alias] > 1 {
+					readonly = true
+					readonlyReason = splitHostReadonlyReason
+				}
+			} else if aliasBlockCount[alias] > 1 {
+				readonlyReason = splitHostReadonlyReason
+			}
+
+			server, ok := r.toDomainServerFromAliases(entry, []string{alias}, state.effective, readonly, readonlyReason)
+			if !ok {
+				continue
+			}
+			seenAliases[alias] = struct{}{}
+			servers = append(servers, server)
+		}
 	}
 
-	return servers, nil
+	return servers, state.writeTargetIncluded, nil
 }
 
 func (r *Repository) flattenConfig(
 	filePath string,
-	rootDir string,
 	cfg *ssh_config.Config,
 	guards []*ssh_config.Host,
-	ancestors map[string]struct{},
 	depth int,
-	effective *[]effectiveBlock,
-	discovered *[]discoveredHost,
+	state *flattenState,
 ) {
 	for _, host := range cfg.Hosts {
 		if !host.Implicit {
-			*discovered = append(*discovered, discoveredHost{
+			state.discovered = append(state.discovered, discoveredHost{
 				guards:     guards,
 				host:       host,
 				sourceFile: filePath,
@@ -115,7 +179,7 @@ func (r *Repository) flattenConfig(
 			if len(currentNodes) == 0 {
 				return
 			}
-			*effective = append(*effective, effectiveBlock{
+			state.effective = append(state.effective, effectiveBlock{
 				guards: guards,
 				host:   activeHost,
 				nodes:  currentNodes,
@@ -149,7 +213,7 @@ func (r *Repository) flattenConfig(
 					continue
 				}
 				flushNodes()
-				r.expandIncludeLine(rootDir, activeHost, guards, typed.Value, ancestors, depth, effective, discovered)
+				r.expandIncludeLine(activeHost, guards, typed.Value, depth, state)
 				continue
 			}
 			if skipMatchBlock {
@@ -162,30 +226,30 @@ func (r *Repository) flattenConfig(
 }
 
 func (r *Repository) expandIncludeLine(
-	rootDir string,
 	activeHost *ssh_config.Host,
 	guards []*ssh_config.Host,
 	includeValue string,
-	ancestors map[string]struct{},
 	depth int,
-	effective *[]effectiveBlock,
-	discovered *[]discoveredHost,
+	state *flattenState,
 ) {
 	childGuards := guards
 	if !activeHost.Implicit {
 		childGuards = append(append([]*ssh_config.Host(nil), guards...), activeHost)
 	}
 
-	for _, match := range r.resolveIncludeLine(rootDir, includeValue, ancestors) {
+	for _, match := range r.resolveIncludeLine(includeValue, state) {
+		if sameConfigFile(match, state.writablePath) {
+			state.writeTargetIncluded = true
+		}
 		childCfg, err := r.decodeConfigAt(match)
 		if err != nil {
 			r.logger.Warnf("failed to decode included config %s: %v", match, err)
 			continue
 		}
 		canonical := canonicalConfigPath(match)
-		ancestors[canonical] = struct{}{}
-		r.flattenConfig(match, rootDir, childCfg, childGuards, ancestors, depth+1, effective, discovered)
-		delete(ancestors, canonical)
+		state.ancestors[canonical] = struct{}{}
+		r.flattenConfig(match, childCfg, childGuards, depth+1, state)
+		delete(state.ancestors, canonical)
 	}
 }
 
@@ -194,7 +258,7 @@ func isUnconditionalMatchAll(value string) bool {
 	return len(fields) == 1 && strings.EqualFold(fields[0], "all")
 }
 
-func (r *Repository) resolveIncludeLine(baseDir, value string, ancestors map[string]struct{}) []string {
+func (r *Repository) resolveIncludeLine(value string, state *flattenState) []string {
 	patterns := splitFieldsRespectQuotes(strings.TrimSpace(value))
 	if len(patterns) == 0 {
 		return nil
@@ -210,7 +274,10 @@ func (r *Repository) resolveIncludeLine(baseDir, value string, ancestors map[str
 
 		pattern = expandTilde(pattern)
 		if !filepath.IsAbs(pattern) {
-			pattern = filepath.Join(baseDir, pattern)
+			pattern = filepath.Join(state.rootDir, pattern)
+		}
+		if !state.writeTargetIncluded && includePatternMatchesPath(pattern, state.writablePath) {
+			state.writeTargetIncluded = true
 		}
 
 		matches, globErr := filepath.Glob(pattern)
@@ -226,7 +293,7 @@ func (r *Repository) resolveIncludeLine(baseDir, value string, ancestors map[str
 			}
 
 			canonical := canonicalConfigPath(match)
-			if _, active := ancestors[canonical]; active {
+			if _, active := state.ancestors[canonical]; active {
 				continue
 			}
 			if _, dup := seenInLine[canonical]; dup {
@@ -240,22 +307,58 @@ func (r *Repository) resolveIncludeLine(baseDir, value string, ancestors map[str
 	return paths
 }
 
+// includePatternMatchesPath checks whether an expanded Include pattern covers
+// targetPath, including when targetPath does not exist on disk yet.
+func includePatternMatchesPath(pattern, targetPath string) bool {
+	normPattern := normalizeConfigPath(pattern)
+	normTarget := normalizeConfigPath(targetPath)
+	if sameConfigFile(normPattern, normTarget) {
+		return true
+	}
+	if matched, err := filepath.Match(normPattern, normTarget); err == nil && matched {
+		return true
+	}
+
+	canonPattern := canonicalPathAllowMissing(normPattern)
+	canonTarget := canonicalPathAllowMissing(normTarget)
+	if canonPattern == canonTarget {
+		return true
+	}
+	matched, err := filepath.Match(canonPattern, canonTarget)
+	return err == nil && matched
+}
+
+func canonicalPathAllowMissing(path string) string {
+	normalized := normalizeConfigPath(path)
+	if resolved, err := filepath.EvalSymlinks(normalized); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(normalized)); err == nil && resolvedDir != "" {
+		return filepath.Clean(filepath.Join(resolvedDir, filepath.Base(normalized)))
+	}
+	return normalized
+}
+
 func (r *Repository) findLoadedServerByAlias(alias string, excludedAliases map[string]struct{}) (domain.Server, bool, error) {
 	servers, err := r.loadAllServers()
 	if err != nil {
 		return domain.Server{}, false, err
 	}
 
+	server, found := findServerByAliasInSlice(servers, alias, excludedAliases)
+	return server, found, nil
+}
+
+func findServerByAliasInSlice(servers []domain.Server, alias string, excludedAliases map[string]struct{}) (domain.Server, bool) {
 	for _, server := range servers {
 		if excludedAliases != nil && serverOverlapsAliases(server, excludedAliases) {
 			continue
 		}
 		if serverHasAlias(server, alias) {
-			return server, true, nil
+			return server, true
 		}
 	}
-
-	return domain.Server{}, false, nil
+	return domain.Server{}, false
 }
 
 func (r *Repository) duplicateAliasError(alias string, server domain.Server) error {
@@ -397,16 +500,11 @@ func unquote(value string) string {
 	return value
 }
 
-func filterNewAliases(aliases []string, seen, writable map[string]struct{}, readonly bool) []string {
+func filterUnseenAliases(aliases []string, seen map[string]struct{}) []string {
 	filtered := make([]string, 0, len(aliases))
 	for _, alias := range aliases {
 		if _, exists := seen[alias]; exists {
 			continue
-		}
-		if readonly {
-			if _, ownedByWritable := writable[alias]; ownedByWritable {
-				continue
-			}
 		}
 		filtered = append(filtered, alias)
 	}

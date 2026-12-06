@@ -16,10 +16,13 @@ package ssh_config_file
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urzeye/lazyssh/internal/core/domain"
 	"go.uber.org/zap"
 )
 
@@ -73,6 +76,81 @@ func TestConvertCLIForwardToConfigFormat(t *testing.T) {
 			name:     "invalid format - no colons",
 			input:    "8080",
 			expected: "8080", // returned as-is
+		},
+		{
+			name:     "remote forward single-arg SOCKS port",
+			input:    "1080",
+			expected: "1080",
+		},
+		{
+			name:     "remote forward single-arg SOCKS dynamic port 0",
+			input:    "0",
+			expected: "0",
+		},
+		{
+			name:     "remote forward single-arg SOCKS bind and port",
+			input:    "127.0.0.1:1080",
+			expected: "127.0.0.1:1080",
+		},
+		{
+			name:     "remote forward single-arg SOCKS ipv6 bind and port",
+			input:    "[::1]:1080",
+			expected: "[::1]:1080",
+		},
+		{
+			name:     "TCP to Unix socket without bind",
+			input:    "8080:/var/run/app.sock",
+			expected: "8080 /var/run/app.sock",
+		},
+		{
+			name:     "TCP to Unix socket with bind",
+			input:    "127.0.0.1:8080:/var/run/app.sock",
+			expected: "127.0.0.1:8080 /var/run/app.sock",
+		},
+		{
+			name:     "IPv6 bind TCP to Unix socket",
+			input:    "[::1]:8080:/var/run/app.sock",
+			expected: "[::1]:8080 /var/run/app.sock",
+		},
+		{
+			name:     "Unix socket to TCP",
+			input:    "/tmp/local.sock:localhost:80",
+			expected: "/tmp/local.sock localhost:80",
+		},
+		{
+			name:     "Unix socket to IPv6 TCP",
+			input:    "/tmp/local.sock:[2001:db8::1]:80",
+			expected: "/tmp/local.sock [2001:db8::1]:80",
+		},
+		{
+			name:     "Unix socket to Unix socket",
+			input:    "/tmp/local.sock:/var/run/remote.sock",
+			expected: "/tmp/local.sock /var/run/remote.sock",
+		},
+		{
+			name:     "quoted socket path with spaces TCP to socket",
+			input:    "127.0.0.1:8080:/tmp/my app/remote.sock",
+			expected: `127.0.0.1:8080 "/tmp/my app/remote.sock"`,
+		},
+		{
+			name:     "quoted socket path with spaces socket to TCP",
+			input:    "/tmp/my app/local.sock:localhost:80",
+			expected: `"/tmp/my app/local.sock" localhost:80`,
+		},
+		{
+			name:     "quoted socket paths with spaces on both sides",
+			input:    "/tmp/a b/l.sock:/tmp/c d/r.sock",
+			expected: `"/tmp/a b/l.sock" "/tmp/c d/r.sock"`,
+		},
+		{
+			name:     "already in config format with spaces",
+			input:    `127.0.0.1:8080 "/tmp/my app/remote.sock"`,
+			expected: `127.0.0.1:8080 "/tmp/my app/remote.sock"`,
+		},
+		{
+			name:     "empty bind address leading colon",
+			input:    ":8080:localhost:80",
+			expected: ":8080 localhost:80",
 		},
 	}
 
@@ -152,6 +230,41 @@ func TestConvertConfigForwardToCLIFormat(t *testing.T) {
 			name:     "mixed spaces and tabs with bind and ipv6",
 			input:    "  127.0.0.1:8080 \t [2001:db8::1]:80  ",
 			expected: "127.0.0.1:8080:[2001:db8::1]:80",
+		},
+		{
+			name:     "TCP to Unix socket",
+			input:    "127.0.0.1:8080 /var/run/app.sock",
+			expected: "127.0.0.1:8080:/var/run/app.sock",
+		},
+		{
+			name:     "Unix socket to TCP",
+			input:    "/tmp/local.sock localhost:80",
+			expected: "/tmp/local.sock:localhost:80",
+		},
+		{
+			name:     "Unix socket to Unix socket",
+			input:    "/tmp/local.sock /var/run/remote.sock",
+			expected: "/tmp/local.sock:/var/run/remote.sock",
+		},
+		{
+			name:     "quoted socket path with spaces TCP to socket",
+			input:    `127.0.0.1:8080 "/tmp/my app/remote.sock"`,
+			expected: "127.0.0.1:8080:/tmp/my app/remote.sock",
+		},
+		{
+			name:     "quoted socket path with spaces socket to TCP",
+			input:    `"/tmp/my app/local.sock" localhost:80`,
+			expected: "/tmp/my app/local.sock:localhost:80",
+		},
+		{
+			name:     "quoted socket paths with spaces on both sides",
+			input:    `"/tmp/a b/l.sock" "/tmp/c d/r.sock"`,
+			expected: "/tmp/a b/l.sock:/tmp/c d/r.sock",
+		},
+		{
+			name:     "remote forward single-arg SOCKS bind and port",
+			input:    "127.0.0.1:1080",
+			expected: "127.0.0.1:1080",
 		},
 	}
 
@@ -348,5 +461,299 @@ Match host *.keep
 	}
 	if !strings.Contains(matchPart, "ChallengeResponseAuthentication yes") {
 		t.Fatalf("Match block directive was unexpectedly modified:\n%s", matchPart)
+	}
+}
+
+func TestSocketForwardsAndQuotedIdentityFileRoundTripWithOpenSSH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(sshDir, "config")
+	metaPath := filepath.Join(home, "metadata.json")
+	if err := os.WriteFile(configPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	homeSpacedKey := filepath.Join(sshDir, "my keys", "id_ed25519")
+	outsideSpacedKey := filepath.Join(t.TempDir(), "shared keys", "id_rsa")
+	srv := domain.Server{
+		Alias: "sock-host",
+		Host:  "10.10.0.1",
+		IdentityFiles: []string{
+			homeSpacedKey,
+			outsideSpacedKey,
+		},
+		LocalForward: []string{
+			"8080:localhost:80",
+			"127.0.0.1:8081:/var/run/app.sock",
+			"/tmp/local.sock:localhost:8082",
+			"/tmp/l1.sock:/var/run/r1.sock",
+			"127.0.0.1:8083:/tmp/my app/remote.sock",
+			"/tmp/my app/local.sock:localhost:8084",
+			"/tmp/a b/l.sock:/tmp/c d/r.sock",
+		},
+		RemoteForward: []string{
+			"1080",
+			"127.0.0.1:1081",
+			"[::1]:1082",
+			"0",
+			"9090:/tmp/my app/r.sock",
+		},
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), configPath, metaPath)
+	if err := repo.AddServer(srv); err != nil {
+		t.Fatalf("AddServer() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, wantLine := range []string{
+		`IdentityFile "~/.ssh/my keys/id_ed25519"`,
+		`IdentityFile "` + filepath.ToSlash(outsideSpacedKey) + `"`,
+		`LocalForward 8080 localhost:80`,
+		`LocalForward 127.0.0.1:8081 /var/run/app.sock`,
+		`LocalForward /tmp/local.sock localhost:8082`,
+		`LocalForward /tmp/l1.sock /var/run/r1.sock`,
+		`LocalForward 127.0.0.1:8083 "/tmp/my app/remote.sock"`,
+		`LocalForward "/tmp/my app/local.sock" localhost:8084`,
+		`LocalForward "/tmp/a b/l.sock" "/tmp/c d/r.sock"`,
+		`RemoteForward 1080`,
+		`RemoteForward 127.0.0.1:1081`,
+		`RemoteForward [::1]:1082`,
+		`RemoteForward 0`,
+		`RemoteForward 9090 "/tmp/my app/r.sock"`,
+	} {
+		if !strings.Contains(text, wantLine) {
+			t.Fatalf("saved config missing %q:\n%s", wantLine, text)
+		}
+	}
+
+	servers, err := repo.ListServers()
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("ListServers() = %+v, %v", servers, err)
+	}
+	got := servers[0]
+	wantKeys := []string{"~/.ssh/my keys/id_ed25519", filepath.ToSlash(outsideSpacedKey)}
+	if !slices.Equal(got.IdentityFiles, wantKeys) {
+		t.Fatalf("IdentityFiles = %#v, want %#v", got.IdentityFiles, wantKeys)
+	}
+	if !slices.Equal(got.LocalForward, srv.LocalForward) {
+		t.Fatalf("LocalForward = %#v, want %#v", got.LocalForward, srv.LocalForward)
+	}
+	if !slices.Equal(got.RemoteForward, srv.RemoteForward) {
+		t.Fatalf("RemoteForward = %#v, want %#v", got.RemoteForward, srv.RemoteForward)
+	}
+
+	// Verify real OpenSSH parses the written config without error.
+	if sshPath, err := exec.LookPath("ssh"); err == nil {
+		cmd := exec.Command(sshPath, "-G", "-F", configPath, "sock-host")
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh -G failed on written socket/quoted config: %v\n%s", err, out)
+		}
+		outText := string(out)
+		for _, want := range []string{
+			"identityfile ~/.ssh/my keys/id_ed25519",
+			"localforward [127.0.0.1]:8083 /tmp/my app/remote.sock",
+			"localforward /tmp/a b/l.sock /tmp/c d/r.sock",
+			"remoteforward [127.0.0.1]:1081 [socks]:0",
+			"remoteforward 9090 /tmp/my app/r.sock",
+		} {
+			if !strings.Contains(outText, want) {
+				t.Fatalf("ssh -G output missing %q:\n%s", want, outText)
+			}
+		}
+	}
+}
+
+func TestSplitMultiBlockHostProtectionAndClone(t *testing.T) {
+	t.Run("split multi-block hosts expand per alias, are read-only, and merge local KV for Clone", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath := filepath.Join(dir, "config")
+		metaPath := filepath.Join(dir, "metadata.json")
+		initial := `Host prod staging
+    User deploy
+    IdentityFile ~/.ssh/team_key
+
+Host prod
+    HostName 10.1.0.1
+    Port 2201
+
+Host staging
+    HostName 10.1.0.2
+    Port 2202
+
+Host web web-alt
+    HostName 10.2.0.1
+    User webuser
+
+Host *
+    ServerAliveInterval 60
+    IdentityFile ~/.ssh/global_key
+`
+		if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := NewRepository(zap.NewNop().Sugar(), configPath, metaPath)
+		servers, err := repo.ListServers()
+		if err != nil {
+			t.Fatalf("ListServers() error = %v", err)
+		}
+		if len(servers) != 3 {
+			t.Fatalf("len(servers) = %d, want 3 (prod, staging, web): %+v", len(servers), servers)
+		}
+
+		byAlias := make(map[string]domain.Server, len(servers))
+		for _, s := range servers {
+			byAlias[s.Alias] = s
+		}
+
+		prod := byAlias["prod"]
+		if prod.Host != "10.1.0.1" || prod.User != "deploy" || prod.Port != 2201 || prod.ServerAliveInterval != "60" {
+			t.Fatalf("prod effective = %+v", prod)
+		}
+		if !prod.Readonly || prod.ReadonlyReason != splitHostReadonlyReason {
+			t.Fatalf("prod readonly = %v (%q), want true (%q)", prod.Readonly, prod.ReadonlyReason, splitHostReadonlyReason)
+		}
+		if !slices.Equal(prod.Aliases, []string{"prod"}) {
+			t.Fatalf("prod.Aliases = %#v, want [prod]", prod.Aliases)
+		}
+
+		staging := byAlias["staging"]
+		if staging.Host != "10.1.0.2" || staging.User != "deploy" || staging.Port != 2202 {
+			t.Fatalf("staging effective = %+v", staging)
+		}
+		if !staging.Readonly || staging.ReadonlyReason != splitHostReadonlyReason {
+			t.Fatalf("staging readonly = %v (%q), want true (%q)", staging.Readonly, staging.ReadonlyReason, splitHostReadonlyReason)
+		}
+
+		// Pure single-block synonym stays grouped and writable.
+		web := byAlias["web"]
+		if web.Readonly || web.ReadonlyReason != "" || !slices.Equal(web.Aliases, []string{"web", "web-alt"}) {
+			t.Fatalf("pure single-block synonym web = %+v, want grouped and writable", web)
+		}
+
+		// GetHostConfig merges all exact Host blocks for prod in sourceFile (without Host * defaults).
+		declaredProd, err := repo.GetHostConfig(prod)
+		if err != nil {
+			t.Fatalf("GetHostConfig(prod) error = %v", err)
+		}
+		if declaredProd.Host != "10.1.0.1" || declaredProd.User != "deploy" || declaredProd.Port != 2201 || declaredProd.ServerAliveInterval != "" {
+			t.Fatalf("GetHostConfig(prod) = %+v, want merged local KV without wildcard defaults", declaredProd)
+		}
+		if !slices.Equal(declaredProd.IdentityFiles, []string{"~/.ssh/team_key"}) {
+			t.Fatalf("GetHostConfig(prod).IdentityFiles = %#v, want [~/.ssh/team_key]", declaredProd.IdentityFiles)
+		}
+
+		// UpdateServer/DeleteServer reject split hosts even if Readonly is bypassed by caller.
+		forcedWritable := prod
+		forcedWritable.Readonly = false
+		if err := repo.UpdateServer(forcedWritable, forcedWritable); err == nil || !strings.Contains(err.Error(), splitHostReadonlyReason) {
+			t.Fatalf("UpdateServer() on split host error = %v, want split guard error", err)
+		}
+		if err := repo.DeleteServer(forcedWritable); err == nil || !strings.Contains(err.Error(), splitHostReadonlyReason) {
+			t.Fatalf("DeleteServer() on split host error = %v, want split guard error", err)
+		}
+	})
+
+	t.Run("partial shared block protects sibling alias from mutation", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath := filepath.Join(dir, "config")
+		initial := `Host prod staging
+    User deploy
+
+Host prod
+    HostName 10.1.0.1
+`
+		if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		repo := NewRepository(zap.NewNop().Sugar(), configPath, filepath.Join(dir, "meta.json"))
+		servers, err := repo.ListServers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var staging domain.Server
+		for _, s := range servers {
+			if s.Alias == "staging" {
+				staging = s
+			}
+		}
+		if !staging.Readonly || staging.ReadonlyReason != splitHostReadonlyReason {
+			t.Fatalf("staging = %+v, want readonly split guard", staging)
+		}
+		staging.Readonly = false
+		if err := repo.DeleteServer(staging); err == nil || !strings.Contains(err.Error(), splitHostReadonlyReason) {
+			t.Fatalf("DeleteServer(staging) error = %v, want split guard error", err)
+		}
+	})
+}
+
+func TestRenameHostShadowedByWildcardRepositionsAndPreservesMatch(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config")
+	metaPath := filepath.Join(dir, "meta.json")
+	initial := `Host web-*
+    User wildcard-web
+
+Host other
+    HostName 10.0.0.2
+    User specific-user
+
+Match host *.internal
+    Port 2299
+`
+	if err := os.WriteFile(configPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewRepository(zap.NewNop().Sugar(), configPath, metaPath)
+	servers, err := repo.ListServers()
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("ListServers() = %+v, %v", servers, err)
+	}
+
+	declared, err := repo.GetHostConfig(servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := declared
+	renamed.Alias = "web-1"
+	if err := repo.UpdateServer(declared, renamed); err != nil {
+		t.Fatalf("UpdateServer() error = %v", err)
+	}
+
+	saved, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(saved)
+	web1Idx := strings.Index(text, "Host web-1")
+	wildcardIdx := strings.Index(text, "Host web-*")
+	matchIdx := strings.Index(text, "Match host *.internal")
+	if web1Idx < 0 || wildcardIdx < 0 || matchIdx < 0 {
+		t.Fatalf("expected all sections present:\n%s", text)
+	}
+	if !(web1Idx < wildcardIdx && wildcardIdx < matchIdx) {
+		t.Fatalf("expected Host web-1 before Host web-* and Match kept at end:\n%s", text)
+	}
+
+	after, err := repo.ListServers()
+	if err != nil || len(after) != 1 {
+		t.Fatalf("ListServers() after rename = %+v, %v", after, err)
+	}
+	if after[0].Alias != "web-1" || after[0].User != "specific-user" {
+		t.Fatalf("renamed host was shadowed by wildcard: %+v", after[0])
 	}
 }

@@ -43,14 +43,84 @@ func insertHost(hosts []*ssh_config.Host, host *ssh_config.Host, alias string) [
 	return append(hosts, host)
 }
 
-// findHostByAlias finds a host by its alias in the SSH config.
-func (r *Repository) findHostByAlias(cfg *ssh_config.Config, alias string) *ssh_config.Host {
+// findHostsByAlias returns all non-implicit Host blocks that explicitly list alias.
+func (r *Repository) findHostsByAlias(cfg *ssh_config.Config, alias string) []*ssh_config.Host {
+	matches := make([]*ssh_config.Host, 0, 1)
 	for _, host := range cfg.Hosts {
+		if host.Implicit {
+			continue
+		}
 		if r.hostContainsPattern(host, alias) {
-			return host
+			matches = append(matches, host)
 		}
 	}
-	return nil
+	return matches
+}
+
+func (r *Repository) countExactHosts(cfg *ssh_config.Config, alias string) int {
+	return len(r.findHostsByAlias(cfg, alias))
+}
+
+// hostSharesSplitAlias reports whether any concrete alias in host is also
+// declared in another Host block within cfg.
+func (r *Repository) hostSharesSplitAlias(cfg *ssh_config.Config, host *ssh_config.Host) bool {
+	for _, pattern := range host.Patterns {
+		alias := normalizeHostAlias(pattern.String())
+		if alias == "" || strings.ContainsAny(alias, "!*?[]") {
+			continue
+		}
+		if r.countExactHosts(cfg, alias) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// findHostByAlias finds a host by its alias in the SSH config.
+func (r *Repository) findHostByAlias(cfg *ssh_config.Config, alias string) *ssh_config.Host {
+	hosts := r.findHostsByAlias(cfg, alias)
+	if len(hosts) == 0 {
+		return nil
+	}
+	return hosts[0]
+}
+
+// repositionHostIfShadowed moves a renamed host before the first earlier
+// non-implicit Host block that matches alias (e.g. a wildcard block like
+// `Host web-*`), leaving any trailing Match section in place.
+func repositionHostIfShadowed(hosts []*ssh_config.Host, host *ssh_config.Host, alias string) []*ssh_config.Host {
+	hostIdx := slices.Index(hosts, host)
+	if hostIdx <= 0 {
+		return hosts
+	}
+
+	targetIdx := -1
+	for i := 0; i < hostIdx; i++ {
+		if hosts[i].Implicit {
+			continue
+		}
+		if hostMatchesAlias(hosts[i], alias) {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx == -1 {
+		return hosts
+	}
+
+	boundary := matchBoundaryIndex(host.Nodes)
+	if boundary < len(host.Nodes) {
+		hosts[hostIdx-1].Nodes = append(hosts[hostIdx-1].Nodes, host.Nodes[boundary:]...)
+		host.Nodes = host.Nodes[:boundary]
+	}
+
+	hosts = slices.Delete(hosts, hostIdx, hostIdx+1)
+	if len(host.Nodes) == 0 {
+		host.Nodes = append(host.Nodes, &ssh_config.Empty{})
+	} else if _, isEmpty := host.Nodes[len(host.Nodes)-1].(*ssh_config.Empty); !isEmpty {
+		host.Nodes = append(host.Nodes, &ssh_config.Empty{})
+	}
+	return slices.Insert(hosts, targetIdx, host)
 }
 
 // hostContainsPattern checks if a host contains a specific pattern.
@@ -241,82 +311,128 @@ func (r *Repository) setHostOptionGroup(host *ssh_config.Host, spec sshOptionSpe
 }
 
 // convertCLIForwardToConfigFormat converts CLI format forwarding spec to SSH config format.
-// CLI format: [bind_address:]port:host:hostport
-// Config format: [bind_address:]port host:hostport
+// Supports TCP<->TCP, TCP<->Unix socket, Unix socket<->TCP, Unix socket<->Unix socket,
+// quoted paths with spaces, and single-argument RemoteForward SOCKS ([bind:]port).
 func (r *Repository) convertCLIForwardToConfigFormat(forward string) string {
-	// Handle IPv6 addresses in brackets like [2001:db8::1]
-	// These should be treated as a single unit
+	trimmed := strings.TrimSpace(forward)
+	if trimmed == "" {
+		return ""
+	}
 
-	// Find the last `:digits` that represents the final port
-	lastPortStart := -1
-	for i := len(forward) - 1; i >= 0; i-- {
-		if forward[i] == ':' {
-			// Check if everything after this colon is digits
-			if i+1 < len(forward) {
-				allDigits := true
-				hasDigits := false
-				for j := i + 1; j < len(forward); j++ {
-					if forward[j] >= '0' && forward[j] <= '9' {
-						hasDigits = true
-					} else {
-						allDigits = false
-						break
-					}
-				}
-				if allDigits && hasDigits {
-					lastPortStart = i
-					break
-				}
-			}
+	fields := splitFieldsRespectQuotes(trimmed)
+	if len(fields) == 2 {
+		hasQuote := strings.ContainsAny(trimmed, `"'`)
+		if hasQuote || (isConfigForwardSource(fields[0]) && isConfigForwardTarget(fields[1])) {
+			return quoteSSHConfigValue(fields[0]) + " " + quoteSSHConfigValue(fields[1])
 		}
 	}
 
-	if lastPortStart == -1 {
-		// No port at the end, return as-is
-		return forward
+	parts := splitColonOutsideBrackets(trimmed)
+	switch len(parts) {
+	case 4:
+		// bind:port:host:hostport (including leading empty bind ":8080:localhost:80")
+		return quoteSSHConfigValue(parts[0]+":"+parts[1]) + " " + quoteSSHConfigValue(parts[2]+":"+parts[3])
+	case 3:
+		if isAllDigits(parts[2]) {
+			// port:host:hostport or /local.sock:host:hostport
+			return quoteSSHConfigValue(parts[0]) + " " + quoteSSHConfigValue(parts[1]+":"+parts[2])
+		}
+		// bind:port:/remote.sock
+		return quoteSSHConfigValue(parts[0]+":"+parts[1]) + " " + quoteSSHConfigValue(parts[2])
+	case 2:
+		// Unix domain socket pair or port:/remote.sock (OpenSSH identifies sockets by '/').
+		if strings.Contains(parts[0], "/") || strings.Contains(parts[1], "/") {
+			return quoteSSHConfigValue(parts[0]) + " " + quoteSSHConfigValue(parts[1])
+		}
+		// Single-argument RemoteForward SOCKS (e.g. 127.0.0.1:1080, [::1]:1080, *:1080) or partial input.
+		return trimmed
+	default:
+		return trimmed
 	}
+}
 
-	// Now find the split point between local and remote parts
-	// We need to handle bracket-enclosed addresses specially
-	inBrackets := 0
-	for i := lastPortStart - 1; i >= 0; i-- {
-		switch forward[i] {
-		case ']':
-			inBrackets++
+func splitColonOutsideBrackets(s string) []string {
+	parts := make([]string, 0, 4)
+	bracketDepth := 0
+	inSingleQuotes := false
+	inDoubleQuotes := false
+	start := 0
+
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			if !inDoubleQuotes {
+				inSingleQuotes = !inSingleQuotes
+			}
+		case '"':
+			if !inSingleQuotes {
+				inDoubleQuotes = !inDoubleQuotes
+			}
 		case '[':
-			inBrackets--
+			if !inSingleQuotes && !inDoubleQuotes {
+				bracketDepth++
+			}
+		case ']':
+			if !inSingleQuotes && !inDoubleQuotes && bracketDepth > 0 {
+				bracketDepth--
+			}
 		case ':':
-			if inBrackets != 0 {
-				continue
-			}
-			// This colon is not inside brackets
-			// Check if this looks like it could be the split point
-			// The split point would be after a port number (digits after a colon)
-
-			// Look ahead to see what comes after this colon
-			nextChar := byte(' ')
-			if i+1 < len(forward) {
-				nextChar = forward[i+1]
-			}
-
-			// If the next character could be start of a host (letter, digit, bracket)
-			// then this is our split point
-			if nextChar != ':' {
-				localPart := forward[:i]
-				remotePart := forward[i+1:]
-				return localPart + " " + remotePart
+			if bracketDepth == 0 && !inSingleQuotes && !inDoubleQuotes {
+				parts = append(parts, s[start:i])
+				start = i + 1
 			}
 		}
 	}
+	parts = append(parts, s[start:])
+	return parts
+}
 
-	// If no split point found, return as-is
-	return forward
+func quoteSSHConfigValue(value string) string {
+	value = unquote(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	if strings.ContainsAny(value, " \t") {
+		return `"` + value + `"`
+	}
+	return value
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isConfigForwardSource(s string) bool {
+	if strings.Contains(s, "/") {
+		return !strings.Contains(s, ":")
+	}
+	parts := splitColonOutsideBrackets(s)
+	return (len(parts) == 1 || len(parts) == 2) && isAllDigits(parts[len(parts)-1])
+}
+
+func isConfigForwardTarget(s string) bool {
+	if strings.Contains(s, "/") {
+		return !strings.Contains(s, ":")
+	}
+	parts := splitColonOutsideBrackets(s)
+	return len(parts) == 2 && parts[0] != "" && isAllDigits(parts[1])
 }
 
 // removeHostByAlias removes a host by its alias from the list of hosts while
 // preserving any trailing Match section attached to that host by the parser.
 func (r *Repository) removeHostByAlias(hosts []*ssh_config.Host, alias string) ([]*ssh_config.Host, bool) {
 	for i, host := range hosts {
+		if host.Implicit {
+			continue
+		}
 		if r.hostContainsPattern(host, alias) {
 			boundary := matchBoundaryIndex(host.Nodes)
 			if boundary < len(host.Nodes) {
@@ -337,33 +453,22 @@ func (r *Repository) removeHostByAlias(hosts []*ssh_config.Host, alias string) (
 }
 
 func normalizeIdentityFilePath(path string) string {
-	path = strings.TrimSpace(path)
+	path = unquote(strings.TrimSpace(path))
 	if path == "" {
-		return path
+		return ""
 	}
 
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		return filepath.ToSlash(path)
+	normalized := filepath.ToSlash(path)
+	if path != "~" && !strings.HasPrefix(path, "~/") && filepath.IsAbs(path) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if relativePath, err := filepath.Rel(home, path); err == nil && relativePath != "." && relativePath != "" {
+				prefix := ".." + string(filepath.Separator)
+				if relativePath != ".." && !strings.HasPrefix(relativePath, prefix) {
+					normalized = "~/" + filepath.ToSlash(relativePath)
+				}
+			}
+		}
 	}
 
-	if !filepath.IsAbs(path) {
-		return filepath.ToSlash(path)
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.ToSlash(path)
-	}
-
-	relativePath, err := filepath.Rel(home, path)
-	if err != nil || relativePath == "." || relativePath == "" {
-		return filepath.ToSlash(path)
-	}
-
-	prefix := ".." + string(filepath.Separator)
-	if relativePath == ".." || strings.HasPrefix(relativePath, prefix) {
-		return filepath.ToSlash(path)
-	}
-
-	return "~/" + filepath.ToSlash(relativePath)
+	return quoteSSHConfigValue(normalized)
 }

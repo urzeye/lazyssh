@@ -171,38 +171,47 @@ func discoverHostAliases(entry discoveredHost) []string {
 	return aliases
 }
 
-func (r *Repository) toDomainServerFromAliases(entry discoveredHost, aliases []string, effective []effectiveBlock, readonly bool) (domain.Server, bool) {
+func (r *Repository) toDomainServerFromAliases(
+	entry discoveredHost,
+	aliases []string,
+	effective []effectiveBlock,
+	readonly bool,
+	readonlyReason string,
+) (domain.Server, bool) {
 	if len(aliases) == 0 {
 		return domain.Server{}, false
 	}
 
 	server := domain.Server{
-		Alias:         aliases[0],
-		Aliases:       aliases,
-		Port:          22,
-		IdentityFiles: []string{},
-		SourceFile:    entry.sourceFile,
-		Readonly:      readonly,
+		Alias:          aliases[0],
+		Aliases:        aliases,
+		Port:           22,
+		IdentityFiles:  []string{},
+		SourceFile:     entry.sourceFile,
+		Readonly:       readonly,
+		ReadonlyReason: readonlyReason,
 	}
 
 	r.applyEffectiveBlocks(&server, effective)
 	return server, true
 }
 
-func (r *Repository) applyHostNodes(server *domain.Server, host *ssh_config.Host) {
-	nodes := make([]*ssh_config.KV, 0, len(host.Nodes))
-	for _, node := range host.Nodes {
-		kvNode, ok := node.(*ssh_config.KV)
-		if !ok {
-			continue
+func (r *Repository) applyHostsNodes(server *domain.Server, hosts []*ssh_config.Host) {
+	nodes := make([]*ssh_config.KV, 0, 16)
+	for _, host := range hosts {
+		for _, node := range host.Nodes {
+			kvNode, ok := node.(*ssh_config.KV)
+			if !ok {
+				continue
+			}
+			if strings.EqualFold(kvNode.Key, "match") {
+				break
+			}
+			if strings.EqualFold(kvNode.Key, "include") {
+				continue
+			}
+			nodes = append(nodes, kvNode)
 		}
-		if strings.EqualFold(kvNode.Key, "match") {
-			break
-		}
-		if strings.EqualFold(kvNode.Key, "include") {
-			continue
-		}
-		nodes = append(nodes, kvNode)
 	}
 	r.applyNodes(server, nodes)
 }
@@ -217,6 +226,44 @@ func (r *Repository) applyEffectiveBlocks(server *domain.Server, blocks []effect
 	}
 
 	r.applyNodes(server, matchingNodes)
+	resolveEffectiveProxyPrecedence(server, matchingNodes)
+}
+
+// resolveEffectiveProxyPrecedence applies OpenSSH first-match proxy precedence
+// to the effective server view: a non-"none" ProxyJump suppresses subsequent
+// ProxyCommand directives, and any ProxyCommand suppresses subsequent ProxyJump
+// directives. An explicit "ProxyJump none" followed by ProxyCommand keeps both.
+func resolveEffectiveProxyPrecedence(server *domain.Server, nodes []*ssh_config.KV) {
+	if server.ProxyJump == "" || server.ProxyCommand == "" {
+		return
+	}
+
+	firstJumpIdx, firstCmdIdx := -1, -1
+	for i, node := range nodes {
+		if node.Value == "" {
+			continue
+		}
+		if firstJumpIdx == -1 && strings.EqualFold(node.Key, "ProxyJump") {
+			firstJumpIdx = i
+		}
+		if firstCmdIdx == -1 && strings.EqualFold(node.Key, "ProxyCommand") {
+			firstCmdIdx = i
+		}
+		if firstJumpIdx != -1 && firstCmdIdx != -1 {
+			break
+		}
+	}
+	if firstJumpIdx == -1 || firstCmdIdx == -1 {
+		return
+	}
+
+	if firstJumpIdx < firstCmdIdx {
+		if !strings.EqualFold(strings.TrimSpace(server.ProxyJump), "none") {
+			server.ProxyCommand = ""
+		}
+		return
+	}
+	server.ProxyJump = ""
 }
 
 func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
@@ -232,7 +279,9 @@ func (r *Repository) applyNodes(server *domain.Server, nodes []*ssh_config.KV) {
 		}
 		switch strings.ToLower(node.Key) {
 		case "identityfile":
-			server.IdentityFiles = append(server.IdentityFiles, node.Value)
+			if value := unquote(strings.TrimSpace(node.Value)); value != "" {
+				server.IdentityFiles = append(server.IdentityFiles, value)
+			}
 		case "localforward":
 			server.LocalForward = append(server.LocalForward, r.convertConfigForwardToCLIFormat(node.Value))
 		case "remoteforward":
@@ -360,15 +409,21 @@ func (r *Repository) mergeMetadata(servers []domain.Server, metadata map[string]
 }
 
 // convertConfigForwardToCLIFormat converts SSH config format forwarding spec to CLI format.
-// Config format: [bind_address:]port host:hostport
-// CLI format: [bind_address:]port:host:hostport
+// Config format examples:
+//   - [bind_address:]port host:hostport
+//   - [bind_address:]port /path/to/remote.sock
+//   - /path/to/local.sock host:hostport
+//   - "/path with space/local.sock" "/path with space/remote.sock"
+//   - [bind_address:]port (RemoteForward SOCKS)
 func (r *Repository) convertConfigForwardToCLIFormat(forward string) string {
 	trimmed := strings.TrimSpace(forward)
-	lastSep := strings.LastIndexAny(trimmed, " \t")
-	if lastSep != -1 {
-		localPart := strings.TrimRight(trimmed[:lastSep], " \t")
-		remotePart := trimmed[lastSep+1:]
-		return localPart + ":" + remotePart
+	fields := splitFieldsRespectQuotes(trimmed)
+	switch len(fields) {
+	case 2:
+		return unquote(fields[0]) + ":" + unquote(fields[1])
+	case 1:
+		return unquote(fields[0])
+	default:
+		return trimmed
 	}
-	return trimmed
 }
