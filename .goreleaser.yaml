@@ -73,7 +73,7 @@ homebrew_casks:
       owner: urzeye
       name: homebrew-tap
       branch: main
-      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     hooks:
       post:
         install_steps: |
