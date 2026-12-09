@@ -116,7 +116,7 @@ lazyssh --version
 Pin a specific release:
 
 ```bash
-mise use -g github:urzeye/lazyssh@v2026.12.8
+mise use -g github:urzeye/lazyssh@v2026.12.9
 ```
 
 ### Pre-compiled Binaries & Linux Packages
@@ -126,7 +126,7 @@ Download an archive from [GitHub Releases](https://github.com/urzeye/lazyssh/rel
 | OS | Architectures | Formats |
 |---|---|---|
 | macOS | `arm64`, `x86_64` (amd64) | `.tar.gz` |
-| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz`, `.deb` / `.rpm` *(from next release)* |
+| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz`, `.deb`, `.rpm` |
 | Windows | `x86_64` (amd64), `arm64`, `i386` | `.zip` |
 
 ### Build from Source

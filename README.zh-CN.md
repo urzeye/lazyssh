@@ -116,7 +116,7 @@ lazyssh --version
 固定指定版本：
 
 ```bash
-mise use -g github:urzeye/lazyssh@v2026.12.8
+mise use -g github:urzeye/lazyssh@v2026.12.9
 ```
 
 ### 预编译二进制与 Linux 安装包
@@ -126,7 +126,7 @@ mise use -g github:urzeye/lazyssh@v2026.12.8
 | 操作系统 | 架构 | 格式 |
 |---|---|---|
 | macOS | `arm64`、`x86_64` (amd64) | `.tar.gz` |
-| Linux | `x86_64` (amd64)、`arm64`、`i386`、`armv6` | `.tar.gz`、`.deb` / `.rpm` *（下一版起提供）* |
+| Linux | `x86_64` (amd64)、`arm64`、`i386`、`armv6` | `.tar.gz`、`.deb`、`.rpm` |
 | Windows | `x86_64` (amd64)、`arm64`、`i386` | `.zip` |
 
 ### 从源码编译
