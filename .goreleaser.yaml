@@ -100,8 +100,23 @@ release:
     name: lazyssh
   name_template: "{{ .Env.RELEASE_NAME }}"
 
-  footer: >-
-    
+  footer: |
+    ## Install / Upgrade
+
+    **Homebrew (macOS & Linux)**
+    ```bash
+    brew install urzeye/tap/lazyssh
+    # or upgrade:
+    brew upgrade urzeye/tap/lazyssh
+    ```
+
+    **mise**
+    ```bash
+    mise use -g github:urzeye/lazyssh@{{ .Tag }}
+    ```
+
+    **Linux Packages (`.deb` / `.rpm`)**
+    Download the package for your architecture below and install via `sudo apt install ./lazyssh_*.deb` or `sudo dnf install ./lazyssh_*.rpm`.
+
     ---
-    
     Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
