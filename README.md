@@ -91,7 +91,22 @@ Press `P` on any host (even in read-only mode) to generate safe, copy-ready `scp
 
 ## Installation
 
-### mise (Recommended)
+### Homebrew (macOS & Linux)
+
+```bash
+brew install urzeye/tap/lazyssh
+lazyssh --version
+```
+
+> On Homebrew 6+, if prompted about an untrusted third-party tap, run `brew trust urzeye/tap` (or `brew trust --cask urzeye/tap/lazyssh`) once and re-run `brew install`.
+
+Upgrade to the latest release:
+
+```bash
+brew upgrade urzeye/tap/lazyssh
+```
+
+### mise
 
 ```bash
 mise use -g github:urzeye/lazyssh@latest
@@ -101,17 +116,17 @@ lazyssh --version
 Pin a specific release:
 
 ```bash
-mise use -g github:urzeye/lazyssh@v2026.12.7
+mise use -g github:urzeye/lazyssh@v2026.12.8
 ```
 
-### Pre-compiled Binaries
+### Pre-compiled Binaries & Linux Packages
 
 Download an archive from [GitHub Releases](https://github.com/urzeye/lazyssh/releases) and place `lazyssh` (`lazyssh.exe` on Windows) in your `PATH`:
 
-| OS | Architectures | Format |
+| OS | Architectures | Formats |
 |---|---|---|
 | macOS | `arm64`, `x86_64` (amd64) | `.tar.gz` |
-| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz` |
+| Linux | `x86_64` (amd64), `arm64`, `i386`, `armv6` | `.tar.gz`, `.deb` / `.rpm` *(from next release)* |
 | Windows | `x86_64` (amd64), `arm64`, `i386` | `.zip` |
 
 ### Build from Source

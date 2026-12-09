@@ -91,7 +91,22 @@
 
 ## 安装
 
-### 使用 mise（推荐）
+### Homebrew（macOS & Linux）
+
+```bash
+brew install urzeye/tap/lazyssh
+lazyssh --version
+```
+
+> 使用 Homebrew 6+ 时，若首次提示未信任第三方 tap，执行一次 `brew trust urzeye/tap`（或 `brew trust --cask urzeye/tap/lazyssh`）后再运行 `brew install` 即可。
+
+升级到最新版本：
+
+```bash
+brew upgrade urzeye/tap/lazyssh
+```
+
+### mise
 
 ```bash
 mise use -g github:urzeye/lazyssh@latest
@@ -101,17 +116,17 @@ lazyssh --version
 固定指定版本：
 
 ```bash
-mise use -g github:urzeye/lazyssh@v2026.12.7
+mise use -g github:urzeye/lazyssh@v2026.12.8
 ```
 
-### 下载预编译二进制
+### 预编译二进制与 Linux 安装包
 
 前往 [GitHub Releases](https://github.com/urzeye/lazyssh/releases) 下载对应平台压缩包，解压后将 `lazyssh`（Windows 为 `lazyssh.exe`）放入 `PATH`：
 
-| 操作系统 | 架构 | 压缩包格式 |
+| 操作系统 | 架构 | 格式 |
 |---|---|---|
 | macOS | `arm64`、`x86_64` (amd64) | `.tar.gz` |
-| Linux | `x86_64` (amd64)、`arm64`、`i386`、`armv6` | `.tar.gz` |
+| Linux | `x86_64` (amd64)、`arm64`、`i386`、`armv6` | `.tar.gz`、`.deb` / `.rpm` *（下一版起提供）* |
 | Windows | `x86_64` (amd64)、`arm64`、`i386` | `.zip` |
 
 ### 从源码编译

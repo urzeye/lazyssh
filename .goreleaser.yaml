@@ -6,7 +6,9 @@ before:
     - go mod tidy
 
 builds:
-  - targets:
+  - env:
+      - CGO_ENABLED=0
+    targets:
       - linux_amd64
       - linux_386
       - linux_arm64
@@ -19,8 +21,6 @@ builds:
     main: ./cmd/main.go
     ldflags:
       -X main.version={{.Version}} -X main.gitCommit={{.Commit}}
-
-
 
 archives:
   - formats: [ tar.gz ]
@@ -36,6 +36,50 @@ archives:
     format_overrides:
       - goos: windows
         formats: [ zip ]
+
+nfpms:
+  - id: lazyssh
+    package_name: lazyssh
+    vendor: urzeye
+    homepage: https://github.com/urzeye/lazyssh
+    maintainer: urzeye <20869204+urzeye@users.noreply.github.com>
+    description: Keyboard-driven OpenSSH terminal UI and headless JSON CLI
+    license: Apache-2.0
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    section: utils
+    priority: optional
+    overrides:
+      deb:
+        recommends:
+          - openssh-client
+      rpm:
+        recommends:
+          - openssh-clients
+
+homebrew_casks:
+  - name: lazyssh
+    homepage: https://github.com/urzeye/lazyssh
+    description: Keyboard-driven OpenSSH TUI & headless JSON CLI
+    directory: Casks
+    skip_upload: '{{ if (envOrDefault "HOMEBREW_TAP_TOKEN" "") }}auto{{ else }}true{{ end }}'
+    commit_author:
+      name: urzeye
+      email: 20869204+urzeye@users.noreply.github.com
+    commit_msg_template: "Brew cask update for {{ .ProjectName }} version {{ .Tag }}"
+    repository:
+      owner: urzeye
+      name: homebrew-tap
+      branch: main
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/lazyssh"]
+          end
 
 checksum:
   name_template: "checksums.txt"
