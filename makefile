@@ -19,7 +19,7 @@ SHELL = /usr/bin/env bash -o pipefail
 
 # Project variables
 PROJECT_NAME ?= $(shell basename $(CURDIR))
-VERSION ?= $(shell printf "v%s.%d.%d" "$$(date +%Y)" "$$(date +%m)" "$$(date +%d)")
+VERSION ?= $(shell date +v%Y.%m.%d | sed 's/\.0/./g')
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 # Build variables
@@ -173,10 +173,10 @@ run-race: ## Run application from source with race detector
 ##@ Maintenance
 
 .PHONY: clean
-clean: ## Clean build artifacts and caches
-	go clean -cache -testcache -modcache
+clean: ## Clean build artifacts and local tool binaries
 	rm -rf $(OUTPUT_DIR)
 	rm -rf $(LOCALBIN)
+	rm -rf dist
 	rm -f coverage.out coverage.html
 
 .PHONY: clean-build
@@ -190,14 +190,13 @@ update-deps: ## Update all dependencies
 	go mod tidy
 
 .PHONY: security
-security: ## Run security checks
-	go list -json -deps ./... | grep -v "$$GOROOT" | jq -r '.Module | select(.Path != null) | .Path' | sort -u | xargs go list -json -m | jq -r 'select(.Replace == null) | "\(.Path)@\(.Version)"' | xargs -I {} sh -c 'echo "Checking {}" && go list -json -m {} | jq -r .Dir' >/dev/null
+security: ## Run Go vulnerability check (govulncheck)
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 .PHONY: version
 version: ## Display version information
 	@echo "Project: $(PROJECT_NAME)"
 	@echo "Version: $(VERSION)"
-	@echo "Build Time: $(BUILD_TIME)"
 	@echo "Git Commit: $(GIT_COMMIT)"
 	@echo "Go Version: $(shell go version)"
 

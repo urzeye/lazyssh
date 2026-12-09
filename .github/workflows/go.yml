@@ -4,14 +4,13 @@ on:
   pull_request:
     branches:
       - main
-    types:
-      - edited
-      - opened
-      - reopened
-      - synchronize
   push:
     branches:
       - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,8 +31,20 @@ jobs:
           cache-dependency-path: go.sum
           cache: true
 
-      - name: Run make build
-        run: make build
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.64.2
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Build and verify cross-platform compilation
+        run: |
+          go build -o ./bin/lazyssh ./cmd
+          GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd
 
       - name: Run make test
         run: make test

@@ -34,10 +34,10 @@ linters:
     - errcheck
     - errorlint
     - exhaustive
-    - ginkgolinter
     - goconst
     - gocyclo
     - gofmt
+    - gofumpt
     - goimports
     - goprintffuncname
     - gosec
