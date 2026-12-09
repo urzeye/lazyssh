@@ -117,6 +117,3 @@ release:
 
     **Linux Packages (`.deb` / `.rpm`)**
     Download the package for your architecture below and install via `sudo apt install ./lazyssh_*.deb` or `sudo dnf install ./lazyssh_*.rpm`.
-
-    ---
-    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
