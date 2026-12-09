@@ -64,7 +64,7 @@ homebrew_casks:
     homepage: https://github.com/urzeye/lazyssh
     description: Keyboard-driven OpenSSH TUI & headless JSON CLI
     directory: Casks
-    skip_upload: '{{ if (envOrDefault "HOMEBREW_TAP_TOKEN" "") }}auto{{ else }}true{{ end }}'
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
     commit_author:
       name: urzeye
       email: 20869204+urzeye@users.noreply.github.com
@@ -73,7 +73,7 @@ homebrew_casks:
       owner: urzeye
       name: homebrew-tap
       branch: main
-      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
     hooks:
       post:
         install_steps: |
