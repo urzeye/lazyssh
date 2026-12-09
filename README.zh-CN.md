@@ -27,7 +27,7 @@
 </div>
 
 > [!NOTE]
-> 本项目是 [Adembc/lazyssh](https://github.com/Adembc/lazyssh) 的独立维护分支。原仓库已停止活跃维护，本分支持续演进，重点补齐了多文件 `Include` 树解析、Dotfiles 友好托管写入、OpenSSH 语义级安全编辑以及日常 SSH / SFTP / SCP 工作流。感谢原作者 [Adembc](https://github.com/Adembc) 的原始设计与基础代码。
+> 本项目是 [Adembc/lazyssh](https://github.com/Adembc/lazyssh) 的独立维护分支。原仓库已停止活跃维护，本分支持续演进，重点补齐了多文件 `Include` 树解析、Dotfiles 友好托管写入、OpenSSH 语义级安全编辑、日常 SSH / SFTP / SCP 工作流，以及面向脚本与 AI Agent 的无头 JSON CLI。感谢原作者 [Adembc](https://github.com/Adembc) 的原始设计与基础代码。
 
 ---
 
@@ -346,6 +346,7 @@ lazyssh \
 - **不存储凭证**：不读取、不保存、也不传输任何私钥、密码或通行短语。
 - **直接调用系统 OpenSSH**：SSH、SFTP 与端口转发均直接委托本机 `ssh` / `sftp`，原生兼容 `ssh-agent`、1Password SSH Agent 与硬件安全密钥。
 - **严格文件权限**：配置文件采用 `0600` 原子替换，备份集中隔离于 `0700` 权限的 `~/.lazyssh/backups/`。
+- **漏洞反馈**：如发现安全问题，请按 [SECURITY.md](SECURITY.md) 指引通过私密渠道报告。
 
 ---
 
@@ -359,7 +360,7 @@ make test
 make lint
 ```
 
-PR 标题需符合 Conventional Commits 规范（`fix`、`feat`、`improve`、`refactor`、`revert`、`test`、`ci`、`docs`、`chore`；可选 scope：`ui`、`cli`、`config`、`parser`）。
+PR 标题需符合 Conventional Commits 规范（`fix`、`feat`、`improve`、`refactor`、`revert`、`test`、`ci`、`docs`、`chore`；scope 可选，如 `ui`、`cli`、`config`、`parser`、`release`）。
 
 ---
 

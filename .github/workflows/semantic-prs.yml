@@ -34,10 +34,4 @@ jobs:
             ci
             docs
             chore
-
-          scopes: |
-            ui
-            cli
-            config
-            parser
           requireScope: false

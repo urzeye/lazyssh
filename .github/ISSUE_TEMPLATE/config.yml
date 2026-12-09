@@ -1,10 +1,6 @@
 blank_issues_enabled: true
 
-issue_templates:
-  - bug_report.yml
-  - feature_request.yml
-
 contact_links:
-  - name: GitHub Issues
-    url: https://github.com/urzeye/lazyssh/issues
-    about: Report bugs or request features for this maintained fork.
+  - name: GitHub Discussions
+    url: https://github.com/urzeye/lazyssh/discussions
+    about: Ask questions, share dotfiles/agent workflows, or discuss ideas.

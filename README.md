@@ -27,7 +27,7 @@
 </div>
 
 > [!NOTE]
-> Independently maintained fork of [Adembc/lazyssh](https://github.com/Adembc/lazyssh). Because the upstream repository is no longer actively maintained, this fork continues development with recursive `Include` trees, dotfiles-friendly managed writes, safer OpenSSH-compliant edits, and daily SSH / SFTP / SCP workflows. Original design and codebase credit goes to [Adembc](https://github.com/Adembc).
+> Independently maintained fork of [Adembc/lazyssh](https://github.com/Adembc/lazyssh). Because the upstream repository is no longer actively maintained, this fork continues development with recursive `Include` trees, dotfiles-friendly managed writes, safer OpenSSH-compliant edits, daily SSH / SFTP / SCP workflows, and a headless JSON CLI for scripts and AI agents. Original design and codebase credit goes to [Adembc](https://github.com/Adembc).
 
 ---
 
@@ -346,6 +346,7 @@ lazyssh \
 - **No credential storage**: Never reads, stores, or transmits private keys, passphrases, or passwords.
 - **Native OpenSSH delegation**: Delegates directly to system `ssh` and `sftp`, preserving full compatibility with `ssh-agent`, 1Password SSH Agent, and hardware keys.
 - **Strict file permissions**: Atomic writes with `0600` permissions and isolated `0700` backup storage under `~/.lazyssh/backups/`.
+- **Vulnerability reporting**: See [SECURITY.md](SECURITY.md) to report security issues privately.
 
 ---
 
@@ -359,7 +360,7 @@ make test
 make lint
 ```
 
-PR titles follow Conventional Commits (`fix`, `feat`, `improve`, `refactor`, `revert`, `test`, `ci`, `docs`, `chore`; optional scopes: `ui`, `cli`, `config`, `parser`).
+PR titles follow Conventional Commits (`fix`, `feat`, `improve`, `refactor`, `revert`, `test`, `ci`, `docs`, `chore`; optional scope such as `ui`, `cli`, `config`, `parser`, `release`).
 
 ---
 

@@ -1,6 +1,6 @@
 name: 💡Feature Request
 description: Suggest an idea for the project
-labels: [ "kind/enhancement", "priority/needs-triage" ]
+labels: [ "enhancement" ]
 body:
   - type: markdown
     attributes:
